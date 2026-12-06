@@ -42,6 +42,7 @@ import org.jetbrains.amper.cli.terminal.promptModuleSelection
 import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.cli.withBackend
 import org.jetbrains.amper.cli.withBackendWithoutWidget
+import org.jetbrains.amper.cli.koder.KoderHotRun
 import org.jetbrains.amper.compose.reload.HotReloadDelegate
 import org.jetbrains.amper.compose.reload.HotReloadLoop
 import org.jetbrains.amper.events.sink.GlobalEventSink
@@ -154,6 +155,26 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
 
     // TODO: Introduce "no filesystem watching" opt-out for compose hot reload as IDE can do it itself?
 
+    private val koder by option(
+        "--koder",
+        help = """
+            Run the application under the KoDeR VM with a resident hot compiler session.
+
+            The module must apply the 'koder' compiler plugin (it runs as KIR inside the VM).
+            A hot compiler daemon is started (or reused, keeping the compiler session warm across
+            invocations) and every saved source change is recompiled in ~0.1-0.3 s and pushed
+            straight into the running application — no restart needed.
+            The KoDeR web console + REST control API is available on --koder-port (default 8090).
+            The Kotlin compiler repo with the compiler/hot module must be available
+            (KOTLIN_REPO env var, or a sibling 'kotlin' directory of the project).
+        """.trimIndent(),
+    ).flag()
+
+    private val koderConsolePort by option(
+        "--koder-port",
+        help = "The port for the KoDeR web console and REST control API of the running application.",
+    ).int()
+
     private val port by option(
         "--port",
         help = """
@@ -209,6 +230,25 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
 
         val model = cliContext.preparePluginsAndReadModel()
         val target = model.selectRunTarget()
+
+        if (koder) {
+            if (target.platform != Platform.JVM) {
+                userReadableError("KoDeR mode only supports the JVM platform, but the run target is '${target.platform.pretty}'")
+            }
+            coroutineScope {
+                KoderHotRun.run(
+                    cliContext = cliContext,
+                    model = model,
+                    module = target.module,
+                    consolePort = koderConsolePort ?: KoderHotRun.DEFAULT_CONSOLE_PORT,
+                    userJvmArgs = jvmArgs,
+                    workingDir = workingDir,
+                    programArgs = programArguments,
+                )
+            }
+            return
+        }
+
         val runWithComposeHotReload = if (composeHotReloadConfiguredExplicitly) {
             composeHotReloadPreferred
         } else {

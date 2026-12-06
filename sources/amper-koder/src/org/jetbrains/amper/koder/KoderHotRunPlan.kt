@@ -1,0 +1,90 @@
+/*
+ * Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE.txt file.
+ */
+
+package org.jetbrains.amper.koder
+
+import java.nio.file.Path
+import kotlin.io.path.absolutePathString
+
+/**
+ * Everything needed to run ONE MODULE in KoDeR hot mode, computed by the CLI from the
+ * project model. This module (amper-koder) is deliberately model-free: it only needs
+ * paths, ports and arguments, which keeps the daemon management reusable (and eventually
+ * backportable) independent of the frontend schema.
+ *
+ * A [KoderHotRunPlan] holds one [KoderModulePlan] per hot module of the application —
+ * a multi-module project gets one resident hot compiler session per module, all pushing
+ * into the same running application.
+ */
+data class KoderModulePlan(
+    /** Toolchain module name; also the `-module-name` of the daemon and the KIR artifact base name. */
+    val moduleName: String,
+    /** Source roots the daemon watches and compiles (main fragments only). */
+    val sourceRoots: List<Path>,
+    /** Classpath for the daemon's compiles — must mirror a plain `./kotlin build` compile classpath. */
+    val compileClasspath: List<Path>,
+    /** Compiler plugin jars to pass as `-Xplugin=` (the KoDeR KIR dumper). */
+    val pluginClasspath: List<Path>,
+    /** Plugin options passed as `-P plugin:koder:<name>=<value>`. */
+    val pluginOptions: Map<String, String>,
+    /** The KIR artifact the KoDeR VM loads: `<output-dir>/<moduleName>.kir`. */
+    val kirArtifact: Path,
+    /** Per-module daemon state directory (control handshake, status, log). */
+    val daemonDir: Path,
+) {
+    val controlFile: Path get() = daemonDir.resolve("control.json")
+    val statusFile: Path get() = daemonDir.resolve("status.json")
+    val daemonLogFile: Path get() = daemonDir.resolve("daemon.log")
+
+    /**
+     * The exact `kotlinc`-shaped arguments of the daemon (everything except ports/files
+     * that legitimately change between invocations). Used as a fingerprint: if a reused
+     * daemon was started with different sources, classpath or plugins, it is restarted.
+     */
+    fun daemonFingerprint(hotJar: Path): String = buildString {
+        append(moduleName).append('\n')
+        sourceRoots.forEach { append(it.absolutePathString()).append('\n') }
+        compileClasspath.forEach { append(it.absolutePathString()).append('\n') }
+        pluginClasspath.forEach { append(it.absolutePathString()).append('\n') }
+        pluginOptions.toSortedMap().forEach { entry -> append(entry.key).append('=').append(entry.value).append('\n') }
+        append(hotJar.absolutePathString()).append('\n')
+    }
+}
+
+data class KoderHotRunPlan(
+    /** The application module being run (its console/API port is [consolePort]). */
+    val appModuleName: String,
+    /**
+     * Every hot module of the run in topological order — dependencies first, the
+     * application module last — so the VM loads KIR artifacts in a well-defined order
+     * and each module keeps its own resident hot compiler session.
+     */
+    val modules: List<KoderModulePlan>,
+    /** Classpath to fork `koder.MainKt` with — includes the KoDeR runtime jar and all app dependencies. */
+    val appClasspath: List<Path>,
+    /** Java executable used both for the daemons and the application process. */
+    val javaExecutable: Path,
+    /** Port of the KoDeR web console + REST control API in the application process. */
+    val consolePort: Int,
+    /** Where the Kotlin compiler repo lives (hot compiler module + dist); env `KOTLIN_REPO` or a sibling repo. */
+    val kotlinRepo: Path,
+    /** The hot compiler daemon jar inside [kotlinRepo]. */
+    val hotJar: Path,
+    /** The kotlin-compiler.jar the daemon runs against, inside [kotlinRepo]. */
+    val kotlinCompilerJar: Path,
+) {
+    /** The module plan of the application being run. */
+    val appModulePlan: KoderModulePlan
+        get() = modules.first { it.moduleName == appModuleName }
+
+    /** All KIR artifacts to load into the VM, in dependency order. */
+    val kirArtifacts: List<Path> get() = modules.map { it.kirArtifact }
+
+    /**
+     * The push URL green KIR artifacts are sent to: the KoDeR console of the app process
+     * currently being launched. Re-retargeting every daemon via the control API is
+     * what keeps its compiler session hot across CLI invocations.
+     */
+    val appUrl: String get() = "http://localhost:$consolePort"
+}

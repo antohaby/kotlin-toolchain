@@ -19,6 +19,7 @@ modules:
   - sources/amper-jdk-provisioning
   - sources/amper-junit-event-protocol
   - sources/amper-junit-listeners
+  - sources/amper-koder
   - sources/amper-kotlin-native
   - sources/amper-libraries-for-idea
   - sources/amper-maven-converter

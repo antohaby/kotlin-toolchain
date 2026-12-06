@@ -105,6 +105,8 @@ internal class RootCommand : SuspendingCliktCommand(name = "kotlin") {
             ),
             IdeIntegrationCommand(),
             InitCommand(),
+            KoderDaemonCommand(),
+            KoderMcpServerCommand(),
             NewCommand(),
             PackageCommand(),
             PublishCommand(),
