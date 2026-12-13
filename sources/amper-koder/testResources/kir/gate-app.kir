@@ -1,0 +1,220 @@
+(ext id=100000 kind=fun owner="kotlinx.coroutines" name="runBlocking" jvm="runBlockingK" params=[kotlin.coroutines.CoroutineContext,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,T>] ret="T" flags=[])
+(ext id=100001 kind=ctor owner="infra.TickerClock" params=[])
+(ext id=100002 kind=ctor owner="domain.CounterModel" params=[kotlin.Int])
+(ext id=100003 kind=fun owner="androidx.compose.runtime" name="mutableStateOf" params=[T,androidx.compose.runtime.SnapshotMutationPolicy<T>] ret="androidx.compose.runtime.MutableState<T>" flags=[])
+(ext id=100004 kind=ctor owner="infra.Node" params=[kotlin.String])
+(ext id=100005 kind=ctor owner="androidx.compose.runtime.Recomposer" params=[kotlin.coroutines.CoroutineContext])
+(ext id=100006 kind=fun owner="kotlinx.coroutines.CoroutineScope" name="<get-coroutineContext>" params=[] ret="kotlin.coroutines.CoroutineContext" flags=[])
+(ext id=100007 kind=fun owner="androidx.compose.runtime" name="Composition" params=[androidx.compose.runtime.Applier<*>,androidx.compose.runtime.CompositionContext] ret="androidx.compose.runtime.Composition" flags=[])
+(ext id=100008 kind=ctor owner="infra.NodeApplier" params=[infra.Node])
+(ext id=100009 kind=fun owner="androidx.compose.runtime.snapshots.Snapshot.Companion" name="registerGlobalWriteObserver" params=[kotlin.Function1<kotlin.Any,kotlin.Unit>] ret="androidx.compose.runtime.snapshots.ObserverHandle" flags=[])
+(ext id=100010 kind=class fq="androidx.compose.runtime.snapshots.Snapshot.Companion")
+(ext id=100011 kind=fun owner="androidx.compose.runtime.snapshots.Snapshot.Companion" name="sendApplyNotifications" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100012 kind=fun owner="kotlinx.coroutines" name="launch" params=[kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>] ret="kotlinx.coroutines.Job" recv="kotlinx.coroutines.CoroutineScope" flags=[])
+(ext id=100013 kind=fun owner="androidx.compose.runtime.Recomposer" name="runRecomposeAndApplyChanges" params=[] ret="kotlin.Unit" flags=[suspend])
+(ext id=100014 kind=fun owner="androidx.compose.runtime.Composition" name="setContent" params=[kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>] ret="kotlin.Unit" flags=[])
+(ext id=100015 kind=fun owner="androidx.compose.runtime.internal" name="composableLambdaInstance" params=[kotlin.Int,kotlin.Boolean,kotlin.Any] ret="androidx.compose.runtime.internal.ComposableLambda" flags=[])
+(ext id=100016 kind=fun owner="androidx.compose.runtime.Composer" name="shouldExecute" params=[kotlin.Boolean,kotlin.Int] ret="kotlin.Boolean" flags=[])
+(ext id=100017 kind=fun owner="kotlin.Boolean" name="not" params=[] ret="kotlin.Boolean" flags=[])
+(ext id=100018 kind=fun owner="kotlin.internal.ir" name="EQEQ" params=[kotlin.Any?,kotlin.Any?] ret="kotlin.Boolean" flags=[])
+(ext id=100019 kind=fun owner="kotlin.Int" name="and" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100020 kind=fun owner="androidx.compose.runtime" name="isTraceInProgress" params=[] ret="kotlin.Boolean" flags=[])
+(ext id=100021 kind=fun owner="androidx.compose.runtime" name="traceEventStart" params=[kotlin.Int,kotlin.Int,kotlin.Int,kotlin.String] ret="kotlin.Unit" flags=[])
+(ext id=100022 kind=fun owner="shared" name="CounterNode" params=[domain.CounterModel,kotlin.Int,kotlin.String,androidx.compose.runtime.Composer?,kotlin.Int] ret="kotlin.Unit" flags=[])
+(ext id=100023 kind=fun owner="androidx.compose.runtime.MutableState" name="<get-value>" params=[] ret="T" flags=[])
+(ext id=100024 kind=fun owner="androidx.compose.runtime" name="traceEventEnd" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100025 kind=fun owner="androidx.compose.runtime.Composer" name="skipToGroupEnd" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100026 kind=fun owner="kotlin" name="repeat" params=[kotlin.Int,kotlin.Function1<kotlin.Int,kotlin.Unit>] ret="kotlin.Unit" flags=[inline])
+(ext id=100027 kind=fun owner="androidx.compose.runtime.MutableState" name="<set-value>" params=[T] ret="kotlin.Unit" flags=[])
+(ext id=100028 kind=fun owner="domain.CounterModel" name="increment" params=[] ret="kotlin.Int" flags=[])
+(ext id=100029 kind=fun owner="androidx.compose.runtime.Recomposer" name="awaitIdle" params=[] ret="kotlin.Unit" flags=[suspend])
+(ext id=100030 kind=fun owner="kotlin.io" name="println" params=[kotlin.Any?] ret="kotlin.Unit" flags=[])
+(ext id=100031 kind=fun owner="domain.CounterModel" name="snapshot" params=[] ret="kotlin.String" flags=[])
+(ext id=100032 kind=fun owner="androidx.compose.runtime.Recomposer" name="cancel" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100033 kind=fun owner="androidx.compose.runtime.snapshots.ObserverHandle" name="dispose" params=[] ret="kotlin.Unit" flags=[])
+(kir "1.0" module="gate-app")
+(file #20 path="gate-app.kt")
+(fun #1 key="Gate_appKt.main()" name="main" ret="kotlin.Unit" flags=[]
+  (return #1
+    (call kind=static @100000 targs=[kotlin.Unit]
+      (new @100001
+      )
+      (funexpr type="kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>"
+        (fun #2 key="<local>.<anonymous>()" name="<anonymous>" ret="kotlin.Unit" flags=[suspend]
+          (param #3 kind=extension name="$this$runBlocking" type="kotlinx.coroutines.CoroutineScope")
+          (vardecl #4 name="model" type="domain.CounterModel"
+            (new @100002
+              (const int 0)
+            )
+          )
+          (vardecl #5 name="state" type="androidx.compose.runtime.MutableState<kotlin.Int>"
+            (call kind=static @100003 targs=[kotlin.Int]
+              (const int 0)
+              (nop)
+            )
+          )
+          (vardecl #6 name="root" type="infra.Node"
+            (new @100004
+              (const string "root")
+            )
+          )
+          (vardecl #7 name="recomposer" type="androidx.compose.runtime.Recomposer"
+            (new @100005
+              (call kind=virtual @100006
+                (var #3)
+              )
+            )
+          )
+          (vardecl #8 name="composition" type="androidx.compose.runtime.Composition"
+            (call kind=static @100007
+              (new @100008
+                (var #6)
+              )
+              (var #7)
+            )
+          )
+          (vardecl #9 name="unregisterObserver" type="androidx.compose.runtime.snapshots.ObserverHandle"
+            (call kind=virtual @100009
+              (getobject @100010)
+              (funexpr type="kotlin.Function1<kotlin.Any,kotlin.Unit>"
+                (fun #10 key="<local>.<anonymous>(kotlin.Any)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                  (param #11 kind=regular name="it" type="kotlin.Any")
+                  (call kind=virtual @100011
+                    (getobject @100010)
+                  )
+                )
+              )
+            )
+          )
+          (typeop to-unit type="kotlin.Unit"
+            (call kind=static @100012
+              (var #3)
+              (nop)
+              (nop)
+              (funexpr type="kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>"
+                (fun #12 key="<local>.<anonymous>()" name="<anonymous>" ret="kotlin.Unit" flags=[suspend]
+                  (param #13 kind=extension name="$this$launch" type="kotlinx.coroutines.CoroutineScope")
+                  (call kind=virtual @100013
+                    (var #7)
+                  )
+                )
+              )
+            )
+          )
+          (call kind=virtual @100014
+            (var #8)
+            (typeop implicit-cast type="kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>"
+              (call kind=static @100015
+                (const int -201745020)
+                (const boolean true)
+                (funexpr type="kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>"
+                  (fun #14 key="<local>.<anonymous>(androidx.compose.runtime.Composer?,kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                    (param #15 kind=regular name="$composer" type="androidx.compose.runtime.Composer?")
+                    (param #16 kind=regular name="$changed" type="kotlin.Int")
+                    (vardecl #17 name="$composer" type="androidx.compose.runtime.Composer?" var=true
+                      (var #15)
+                    )
+                    (when
+                      (branch
+                        (call kind=virtual @100016
+                          (var #17)
+                          (call kind=virtual @100017
+                            (call kind=static @100018
+                              (call kind=virtual @100019
+                                (var #16)
+                                (const int 3)
+                              )
+                              (const int 2)
+                            )
+                          )
+                          (call kind=virtual @100019
+                            (var #16)
+                            (const int 1)
+                          )
+                        )
+                        (block type="kotlin.Unit"
+                          (when
+                            (branch
+                              (call kind=static @100020
+                              )
+                              (call kind=static @100021
+                                (const int -201745020)
+                                (var #16)
+                                (const int -1)
+                                (const string "main.<anonymous>.<anonymous> (gate-app.kt:29)")
+                              )
+                            )
+                          )
+                          (call kind=static @100022
+                            (var #4)
+                            (call kind=virtual @100023
+                              (var #5)
+                            )
+                            (const string " gate")
+                            (var #17)
+                            (const int 384)
+                          )
+                          (when
+                            (branch
+                              (call kind=static @100020
+                              )
+                              (call kind=static @100024
+                              )
+                            )
+                          )
+                        )
+                      )
+                      (branch
+                        (const boolean true)
+                        (call kind=virtual @100025
+                          (var #17)
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (call kind=static @100026
+            (const int 10)
+            (funexpr type="kotlin.Function1<kotlin.Int,kotlin.Unit>"
+              (fun #18 key="<local>.<anonymous>(kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                (param #19 kind=regular name="it" type="kotlin.Int")
+                (call kind=virtual @100027
+                  (var #5)
+                  (call kind=virtual @100028
+                    (var #4)
+                  )
+                )
+                (call kind=virtual @100029
+                  (var #7)
+                )
+              )
+            )
+          )
+          (call kind=static @100030
+            (concat
+              (const string "gate: ")
+              (var #6)
+            )
+          )
+          (call kind=static @100030
+            (concat
+              (const string "gate: ")
+              (call kind=virtual @100031
+                (var #4)
+              )
+            )
+          )
+          (call kind=virtual @100032
+            (var #7)
+          )
+          (call kind=virtual @100033
+            (var #9)
+          )
+        )
+      )
+    )
+  )
+)

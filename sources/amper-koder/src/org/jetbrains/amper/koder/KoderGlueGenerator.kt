@@ -1,0 +1,702 @@
+/*
+ * Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+ */
+
+package org.jetbrains.amper.koder
+
+import java.nio.file.Path
+import kotlin.io.path.readText
+
+/**
+ * Generates koder-native glue (`GeneratedGlue.kt`) from the `(ext ...)` declarations of app KIR dumps
+ * (konanc + the koder plugin): typed Kotlin wrappers calling the REAL library functions compiled into
+ * the VM binary. Registered in ExtTable's generated tier — consulted by callExternal BEFORE the
+ * hand-written tiers, and by constructExternal before its loud error (after the array/exception
+ * specials).
+ *
+ * This is a faithful port of koder-native/tools/kgen.py (the reference implementation, with the
+ * validated glue tables); the emitted text is byte-compatible apart from the header line.
+ *
+ * Emission per ext (kind=fun):
+ *  - member       `(recv as C).name(args...)` — receiver at slot b, params b+1..
+ *  - top-level    `name(args...)` after `import pkg.name`
+ *  - ext (pkg)    `(recv as R).name(args...)` after `import pkg.name`
+ *  - property     `<get-x>/<set-x>` spelled as property access
+ *  - suspend      a suspend function VALUE (body_N) called through the raw Function-with-Continuation
+ *                 shape via ExtTable.suspendBridge — the kotlin.coroutines.intrinsics contract
+ *                 KClosure relies on.
+ *  - ctor         `Owner(args...)`
+ *
+ * Skipped (falls to hand-written tiers or a loud runtime error): kotlin.internal.ir (intrinsics tier),
+ * the nativeInline closure family, hand-table quirk keys, member extensions (v0), kind=field,
+ * static members, enumentry (v0), suspend with vararg (v0), and everything owned by a user KIR
+ * module (its decls are resolved in the VM — a wrapper would cast receivers to the module's ABI
+ * klib class and construct the wrong twin).
+ */
+object KoderGlueGenerator {
+
+    /** One `(ext ...)` declaration of a KIR dump. */
+    private data class ExtDecl(
+        val id: String?,
+        val kind: String,
+        val owner: String,
+        val name: String,
+        val params: List<String>,
+        val varargIndex: Int?,
+        val ret: String,
+        val recv: String?,
+        val flags: Set<String>,
+        val static: Boolean,
+    )
+
+    /** A hand-written default-argument table entry (see [builtinDefaults]). */
+    private data class BuiltinDefaults(
+        val defaults: Map<Int, String>,
+        val blocking: Boolean = false,
+        val driver: Boolean = false,
+    )
+
+    data class Result(
+        /** The complete `GeneratedGlue.kt` text. */
+        val glue: String,
+        /** Number of emitted wrappers (fun + ctor). */
+        val wrapperCount: Int,
+        /** key -> human-readable skip reason, for review. */
+        val skipped: List<Pair<String, String>>,
+    )
+
+    // ---------------------------------------------------------------- ext parsing
+
+    private val EXT_RE = Regex("""^\(ext\s+(.*)\)\s*$""", RegexOption.MULTILINE)
+    private val ATTR_KEY_RE_CACHE = HashMap<String, Regex>()
+
+    private fun attrKeyRe(key: String): Regex = ATTR_KEY_RE_CACHE.getOrPut(key) {
+        Regex("""\b$key=(?:"([^"]*)"|\[([^\]]*)\]|(\S+))""")
+    }
+
+    private fun grabAttr(body: String, key: String): String? {
+        val m = attrKeyRe(key).find(body) ?: return null
+        return m.groups[1]?.value ?: m.groups[2]?.value ?: m.groups[3]?.value
+    }
+
+    /** Comma-split at angle-depth 0 (`Function1<T,R>` keeps its comma). */
+    private fun splitParams(raw: String): List<String> {
+        val out = ArrayList<String>()
+        var depth = 0
+        val cur = StringBuilder()
+        for (ch in raw) {
+            when (ch) {
+                '<' -> depth++
+                '>' -> depth--
+            }
+            if (ch == ',' && depth == 0) {
+                out.add(cur.toString().trim())
+                cur.setLength(0)
+            } else {
+                cur.append(ch)
+            }
+        }
+        if (cur.toString().trim().isNotEmpty()) out.add(cur.toString().trim())
+        return out
+    }
+
+    private fun parseExts(path: Path): List<ExtDecl> = EXT_RE.findAll(path.readText()).map { m ->
+        val body = m.groups[1]!!.value
+        val params = ArrayList(splitParams(grabAttr(body, "params") ?: ""))
+        var varargIndex: Int? = null
+        for (i in params.indices) {
+            if (params[i].endsWith("...")) {
+                params[i] = params[i].dropLast(3)
+                varargIndex = i
+            }
+        }
+        ExtDecl(
+            id = grabAttr(body, "id"),
+            kind = grabAttr(body, "kind") ?: "",
+            owner = grabAttr(body, "owner") ?: grabAttr(body, "fq") ?: "",
+            name = grabAttr(body, "name") ?: "",
+            params = params,
+            varargIndex = varargIndex,
+            ret = grabAttr(body, "ret") ?: "",
+            recv = grabAttr(body, "recv"),
+            flags = splitParams(grabAttr(body, "flags") ?: "").toSet(),
+            static = grabAttr(body, "static") == "true",
+        )
+    }.toList()
+
+    // ---------------------------------------------------------------- type spelling
+
+    private val prims = mapOf(
+        "kotlin.Int" to "Int", "kotlin.Long" to "Long", "kotlin.Short" to "Short",
+        "kotlin.Byte" to "Byte", "kotlin.Double" to "Double", "kotlin.Float" to "Float",
+        "kotlin.Boolean" to "Boolean", "kotlin.Char" to "Char", "kotlin.String" to "String",
+        "kotlin.Unit" to "Unit", "kotlin.Any" to "Any", "kotlin.Nothing" to "Nothing",
+        "kotlin.IntArray" to "IntArray", "kotlin.LongArray" to "LongArray",
+        "kotlin.ShortArray" to "ShortArray", "kotlin.ByteArray" to "ByteArray",
+        "kotlin.DoubleArray" to "DoubleArray", "kotlin.FloatArray" to "FloatArray",
+        "kotlin.BooleanArray" to "BooleanArray", "kotlin.CharArray" to "CharArray",
+    )
+    private val typevarRe = Regex("""^[A-Z][A-Za-z0-9_]*$""")
+    private val genericRe = Regex("""^(.*?)<(.*)>$""", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val suspendFnRe = Regex("""^kotlin\.coroutines\.SuspendFunction(\d+)$""")
+    private val functionRe = Regex("""^kotlin\.Function(\d+)$""")
+
+    /** Receiver spellings for member/extension exts whose KIR owner fq carries no generic args. */
+    private val receiverSpell = mapOf(
+        "androidx.compose.runtime.Updater" to "androidx.compose.runtime.Updater<Any?>",
+        "androidx.compose.runtime.MutableState" to "androidx.compose.runtime.MutableState<Any?>",
+        "kotlin.collections.MutableList" to "kotlin.collections.MutableList<Any?>",
+    )
+
+    private const val COMPOSER = "androidx.compose.runtime.Composer"
+    private val composableTail = listOf("androidx.compose.runtime.Composer?", "kotlin.Int")
+
+    /** Composable-call wrapper EXPRESSIONS (used inside the @Composable trampoline lambda). */
+    private val composableWrappers = mapOf(
+        "androidx.compose.runtime::ComposeNode(kotlin.Function0<T>,kotlin.Function1<androidx.compose.runtime.Updater<T>,kotlin.Unit>,kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int)" to
+                "ComposeNode<kotlin.Any, androidx.compose.runtime.Applier<*>>(" +
+                "(({S:0} as Any) as kotlin.Function0<kotlin.Any>), " +
+                "(({S:1} as Any) as (androidx.compose.runtime.Updater<kotlin.Any>.() -> kotlin.Unit)), " +
+                "(({S:2} as Any) as @Composable () -> Unit))",
+        "androidx.compose.runtime::ComposeNode(kotlin.Function0<T>,kotlin.Function1<androidx.compose.runtime.Updater<T>,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int)" to
+                "ComposeNode<kotlin.Any, androidx.compose.runtime.Applier<*>>(" +
+                "(({S:0} as Any) as kotlin.Function0<kotlin.Any>), " +
+                "(({S:1} as Any) as (androidx.compose.runtime.Updater<kotlin.Any>.() -> kotlin.Unit)))",
+    )
+
+    /** Which ext params (positions) are COMPOSABLE-LAMBDA values (the ComposableFunctionN marker). */
+    private val composableLambdaParams = mapOf(
+        "androidx.compose.runtime.Composition::setContent(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
+    )
+
+    /** `kotlin.coroutines.SuspendFunctionN<...>` -> N (declared params), else null. */
+    private fun suspendFnArity(t: String): Int? {
+        val bare = if (t.endsWith("?")) t.dropLast(1) else t
+        val m = genericRe.matchEntire(bare) ?: return null
+        val sm = suspendFnRe.matchEntire(m.groups[1]!!.value) ?: return null
+        return sm.groups[1]!!.value.toInt()
+    }
+
+    /**
+     * KIR type key -> Kotlin cast spelling.
+     *
+     * star=true: typevars inside generic-CLASS args star-project (satisfies bounds:
+     * `EmbeddedServer<*, *>` is a legal cast, `EmbeddedServer<Any?, Any?>` is not).
+     * star=false: typevars become `Any?` — for RESULT casts, where the cast must drive generic
+     * inference (`emptyList() as List<*>` constrains nothing; `List<Any?>` infers T).
+     */
+    private fun spell(t: String, star: Boolean = true): String = when {
+        t.endsWith("?") -> spell(t.dropLast(1), star) + "?"
+        prims.containsKey(t) -> primes(t)
+        typevarRe.matches(t) -> "Any?" // type variable
+        else -> {
+            val m = genericRe.matchEntire(t)
+            if (m == null) t // class fq — legal in casts as-is
+            else {
+                val head = m.groups[1]!!.value
+                val args = m.groups[2]!!.value
+                val sm = suspendFnRe.matchEntire(head)
+                when {
+                    sm != null -> {
+                        val parts = splitParams(args)
+                        val ps = parts.dropLast(1).joinToString(", ") { spell(it, star) }
+                        val r = if (parts.isEmpty()) "Unit" else spell(parts.last(), star)
+                        "suspend ($ps) -> $r"
+                    }
+                    functionRe.matchEntire(head) != null -> {
+                        val arity = functionRe.matchEntire(head)!!.groups[1]!!.value.toInt()
+                        // spell args EXACTLY (concrete args like Routing stay Routing: a plain
+                        // Function1<Routing, Unit> is assignable where a receiver-form
+                        // Routing.() -> Unit is expected; Function1<Any?, Any?> is NOT)
+                        "kotlin.Function$arity<" + splitParams(args).joinToString(", ") { spell(it, star) } + ">"
+                    }
+                    head == "kotlin.Array" -> "Array<" + spell(args, star) + ">"
+                    else -> // generic CLASS: typevar args -> star projection (or Any? for result casts)
+                        "$head<" + splitParams(args).joinToString(", ") { p ->
+                            if (typevarRe.matches(p)) (if (star) "*" else "Any?") else spell(p, star)
+                        } + ">"
+                }
+            }
+        }
+    }
+
+    private fun primes(t: String): String = prims[t]!!
+
+    /** Last path segment starts uppercase => class; else package. */
+    private fun isClassOwner(owner: String): Boolean =
+        owner.isNotEmpty() && owner.substringAfterLast('.').take(1).firstOrNull()?.isUpperCase() == true
+
+    // ---------------------------------------------------------------- skip rules
+
+    private val intrinsicOwners = setOf("kotlin.internal.ir")
+    private val nativeInline = setOf(
+        "kotlin" to "let", "kotlin" to "run", "kotlin" to "with", "kotlin" to "also",
+        "kotlin" to "apply", "kotlin" to "takeIf", "kotlin" to "takeUnless",
+        "kotlin" to "repeat", "kotlin.collections" to "forEach", "kotlin.collections" to "onEach",
+    )
+    private val quirks = setOf(
+        "kotlin.collections" to "sortedBy", "kotlin.collections" to "sortedByDescending",
+        "kotlin.collections" to "withIndex", "kotlin.collections" to "joinToString",
+        "AssertionsKt" to "isAssertionThrowingErrorEnabled",
+        "AssertionsKt" to "isAssertionArgumentEvaluationEnabled",
+    )
+
+    /** Hand-written wrapper expressions for declarations whose generic inference cannot be derived
+     * from the erased signature. Placeholders: `{S:i}` raw slot read for param i (pre-declared as
+     * val sN), `{ARG:i}` the computed argument expression, `{RECV}` the receiver expression. */
+    private val builtinWrappers = mapOf(
+        "io.ktor.server.engine::embeddedServer(io.ktor.server.engine.ApplicationEngineFactory<TEngine,TConfiguration>,kotlin.Int,kotlin.String,kotlin.collections.List<kotlin.String>,kotlin.coroutines.SuspendFunction1<io.ktor.server.application.Application,kotlin.Unit>)" to
+                // the factory param is the CIO OBJECT (kind=class ext in the same dump); casting it
+                // to the concrete type makes TEngine/TConfiguration inferrable. A non-CIO engine
+                // factory would CCE here — loud, extend the table then.
+                "io.ktor.server.engine.embeddedServer(({S:0} as io.ktor.server.cio.CIO), {ARG:1}, {ARG:2}, {ARG:3}, {ARG:4})",
+    )
+
+    /** Default-argument expressions for declarations whose defaults konanc compiles as (nop)/KMissing
+     * slots at the call site (the ext signature keeps the FULL declaration). `blocking` = the
+     * library call parks the native thread waiting for other coroutines -> the wrapper must release
+     * the interpreter gate around it (GlueGate.without). */
+    private val builtinDefaults = mapOf(
+        "kotlinx.coroutines::runBlocking(kotlin.coroutines.CoroutineContext,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,T>)" to
+                BuiltinDefaults(
+                    defaults = mapOf(0 to "kotlin.coroutines.EmptyCoroutineContext"),
+                    blocking = true,
+                    driver = true, // also install the suspend-main driver (real runBlocking)
+                ),
+        "kotlinx.coroutines::launch(kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>)" to
+                BuiltinDefaults(
+                    defaults = mapOf(
+                        0 to "kotlin.coroutines.EmptyCoroutineContext",
+                        1 to "kotlinx.coroutines.CoroutineStart.DEFAULT",
+                    ),
+                ),
+        // start(wait = true) parks the main thread FOR THE PROCESS LIFETIME — the wrapper must
+        // release the interpreter gate around it or every request handler chain (which needs the
+        // gate, on engine threads) deadlocks.
+        "io.ktor.server.engine.EmbeddedServer::start(kotlin.Boolean)" to BuiltinDefaults(defaults = emptyMap(), blocking = true),
+        // mutableStateOf(value) — the default SnapshotMutationPolicy param arrives as a KMissing
+        // slot (konanc dumps defaults as (nop))
+        "androidx.compose.runtime::mutableStateOf(T,androidx.compose.runtime.SnapshotMutationPolicy<T>)" to
+                BuiltinDefaults(defaults = mapOf(1 to "androidx.compose.runtime.structuralEqualityPolicy<kotlin.Any?>()")),
+    )
+
+    private fun skipReason(e: ExtDecl, userModules: Set<String>): String? {
+        if (userModules.any { m -> e.owner == m || e.owner.startsWith("$m.") }) {
+            return "user KIR module (resolved in-VM)"
+        }
+        if (e.owner in intrinsicOwners) return "intrinsics tier"
+        if (e.owner to e.name in nativeInline) return "nativeInline family (in-chain closures)"
+        if (e.owner to e.name in quirks) return "hand-written quirk"
+        if (e.kind == "field") return "kind=field (v0)"
+        if (e.static) return "static member (v0)"
+        if (e.kind == "enumentry") return "enumentry (v0)"
+        if (e.kind == "fun" || e.kind == "ctor") {
+            if (e.recv != null && isClassOwner(e.owner)) return "member extension (v0)"
+            if ("suspend" in e.flags && e.varargIndex != null) return "suspend+vararg (v0)"
+            return null
+        }
+        if (e.kind == "class") return null // object reference — emit_object
+        return "kind=${e.kind} (v0)"
+    }
+
+    // ---------------------------------------------------------------- generation
+
+    private class Gen {
+        val wrappers = ArrayList<String>()
+        val regs = ArrayList<String>()
+        val imports = HashMap<String, String>() // simple name -> package (collision-checked)
+        val skipped = ArrayList<Pair<String, String>>()
+        var n = 0
+        var armGate = false
+        var driver = false
+        var needsCompose = false
+        val objects = HashSet<String>()
+
+        fun key(e: ExtDecl) = "${e.owner}::${e.name}(${e.params.joinToString(",")})"
+
+        fun addImport(name: String, pkg: String) {
+            val existing = imports[name]
+            check(existing == null || existing == pkg) {
+                "kgen: import collision on '$name' ($existing vs $pkg)"
+            }
+            imports[name] = pkg
+        }
+
+        /** Simple name for a top-level declaration (with import), or null if the owner is a class. */
+        fun shortFor(e: ExtDecl): String? {
+            if (isClassOwner(e.owner)) return null
+            val name = e.name
+            val base = if (name.startsWith("<get-") || name.startsWith("<set-")) name.substring(5, name.length - 1) else name
+            addImport(base, e.owner)
+            return base
+        }
+
+        fun emitFun(e: ExtDecl) {
+            val k = key(e)
+            val name = e.name
+            val suspend = "suspend" in e.flags
+            val prop: String? = if (name.startsWith("<get-") || name.startsWith("<set-")) name.substring(5, name.length - 1) else null
+            var setter = false
+            val builtin = if (e.kind == "fun") builtinDefaults[k] else null
+            val defaults: Map<Int, String> = builtin?.defaults ?: emptyMap()
+            if (e.owner == "kotlinx.coroutines") armGate = true
+
+            if (suspend && builtin != null && defaults.isNotEmpty()) {
+                skipped.add(k to "builtin defaults + suspend (v0)")
+                return
+            }
+
+            n += 1
+            val fid = n
+            val hasRecv = e.recv != null || isClassOwner(e.owner)
+            val recvType = e.recv ?: e.owner
+            // receiver cast spelling: a GENERIC class owner cannot be cast raw
+            // (EmbeddedServer<*, *> is legal, EmbeddedServer is not) — derive from
+            // the ret when its head matches the owner
+            var recvCast = spell(recvType)
+            if (recvType in receiverSpell) recvCast = receiverSpell[recvType]!!
+            if (e.ret.isNotEmpty()) {
+                val m = genericRe.matchEntire(e.ret)
+                if (m != null && m.groups[1]!!.value == recvType) recvCast = spell(e.ret)
+            }
+            val pbase = if (hasRecv) "b + 1" else "b"
+
+            // call target pieces
+            var target: String
+            if (hasRecv) {
+                target = if (prop == null) name else prop
+                val short = if (e.recv != null) shortFor(e) else name
+                if (e.recv != null && prop == null) target = short ?: name
+            } else {
+                val short = shortFor(e)
+                if (short == null) {
+                    skipped.add(k to "top-level but no import")
+                    return
+                }
+                target = short
+            }
+
+            // slot argument expressions: plain cast, vararg spread, default synthesis
+            // (builtin table), or a suspend-function TRAMPOLINE
+            val slotArgs = ArrayList<String>()
+            val preStmts = ArrayList<String>()
+            for (i in e.params.indices) {
+                val p = e.params[i]
+                when {
+                    i == e.varargIndex -> {
+                        if (p.startsWith("kotlin.Array<")) {
+                            slotArgs.add("*koder.native.ExtTable.glueVarargs(f.slots[$pbase + $i]).toTypedArray()")
+                        } else {
+                            skipped.add(k to "primitive vararg (v0)")
+                            return
+                        }
+                    }
+                    suspendFnArity(p) != null -> {
+                        // KN CHECKS casts to suspend function types against the SuspendFunctionN
+                        // marker, and a source class cannot mix the suspend marker with
+                        // non-suspend supertypes (KClosure) — so the closure crosses as the RAW
+                        // CPS shape (FunctionN+1 with the trailing Continuation) and the glue
+                        // wraps it in a REAL suspend lambda typed EXACTLY like the declared param
+                        // (return type included: Any? is not a subtype of Unit). The library
+                        // drives the trampoline; the trampoline invokes the KClosure with its own
+                        // continuation.
+                        val arity = suspendFnArity(p)!!
+                        val raw = "r$i"
+                        val tr = "t$i"
+                        val lps = (0 until arity).joinToString(", ") { j -> "b$j" }
+                        val anyList = (0 until arity + 2).joinToString(", ") { "kotlin.Any?" }
+                        preStmts.add("    val $raw = f.slots[$pbase + $i]")
+                        preStmts.add(
+                            "    val $tr: ${spell(p)} = { $lps ->\n" +
+                                    "        kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<kotlin.Any?> { c ->\n" +
+                                    "            ($raw as kotlin.Function${arity + 1}<$anyList>).invoke($lps, c)\n" +
+                                    "        }\n" +
+                                    "    }",
+                        )
+                        slotArgs.add(tr)
+                    }
+                    defaults.containsKey(i) -> {
+                        // KMissing = konanc's (nop) default marker; null = an unresolvable
+                        // object ref (e.g. Dispatchers.Default with no object glue yet).
+                        // star=false: the synthesized default must SATISFY the declared type's
+                        // inference (SnapshotMutationPolicy<*> leaves T dangling; <Any?> pins it).
+                        slotArgs.add(
+                            "((if (f.slots[$pbase + $i] === koder.vm.KMissing || f.slots[$pbase + $i] === null) ${defaults[i]} else f.slots[$pbase + $i]) as ${spell(p, star = false)})",
+                        )
+                    }
+                    p == "kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>" &&
+                            composableLambdaParams[k].orEmpty().contains(i) -> {
+                        // composable lambda VALUE (setContent's content): the source-level type is
+                        // the ComposableFunction0 marker, reachable only via an unchecked cast; at
+                        // runtime it erases to Function2 (a KClosure IS one). NOT every
+                        // Function2<Composer,Int,Unit> param is composable — updateScope takes a
+                        // plain one.
+                        needsCompose = true
+                        slotArgs.add("((f.slots[$pbase + $i] as Any) as @Composable () -> Unit)")
+                    }
+                    else -> slotArgs.add("(f.slots[$pbase + $i] as ${spell(p)})")
+                }
+            }
+
+            if (suspend) {
+                // body: suspend function value taking ALL call args (receiver first)
+                val allTypes = (if (hasRecv) listOf(spell(recvType)) else emptyList()) +
+                        e.params.map { spell(it) }
+                val names = allTypes.indices.map { i -> "a$i" }
+                val decl = names.indices.joinToString(", ") { i -> "${names[i]}: ${allTypes[i]}" }
+                val call = when {
+                    prop != null -> {
+                        var c = if (hasRecv) "${names[0]}.$target" else target
+                        if (name.startsWith("<set-")) c = "$c = ${names[1]}"
+                        c
+                    }
+                    hasRecv -> "${names[0]}.$target(${names.drop(1).joinToString(", ")})"
+                    else -> "$target(${names.joinToString(", ")})"
+                }
+                var ret = if (e.ret.isNotEmpty()) spell(e.ret) else "Any?"
+                if (ret == "Nothing") ret = "Any?"
+                wrappers.add(
+                    "private val body_$fid: suspend ($decl) -> $ret = { ${names.joinToString(", ")} -> $call }\n",
+                )
+                val rawSig = allTypes + "kotlin.coroutines.Continuation<Any?>"
+                val cast = "(body_$fid as (${rawSig.joinToString(", ")}) -> Any?)"
+                val rawArgs = ArrayList<String>()
+                if (hasRecv) rawArgs.add("(f.slots[b + 0] as $recvCast)")
+                rawArgs.addAll(slotArgs)
+                rawArgs.add("cont")
+                wrappers.add(
+                    "private fun g_$fid(k: koder.vm.Koder, f: koder.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                            preStmts.joinToString("") { it + "\n" } +
+                            "    return koder.native.ExtTable.suspendBridge(f, dst) { cont -> $cast(${rawArgs.joinToString(", ")}) }\n" +
+                            "}\n",
+                )
+            } else {
+                // COMPOSABLE library functions (LaunchedEffect, ComposeNode, cache, ...) cannot be
+                // invoked from plain code — and must not add groups of their own at the crossing.
+                // Trampoline (probe-validated): a @Composable lambda literal created OUTSIDE
+                // composable context is transformed by the plugin, then raw-invoked with
+                // (composer, 1) — the runtime's own invokeComposable convention. The literal's own
+                // transform computes the callee's $changed exactly like the golden.
+                val composable = prop == null && e.kind == "fun" && !suspend &&
+                        ((e.params.size >= 2 && e.params.takeLast(2) == composableTail) ||
+                                (e.owner == COMPOSER && e.name == "cache"))
+                if (composable) {
+                    needsCompose = true
+                    val callArgs: List<String>
+                    val nReal: Int
+                    val composerExpr: String
+                    if (e.params.size >= 2 && e.params.takeLast(2) == composableTail) {
+                        callArgs = slotArgs.dropLast(2)
+                        nReal = e.params.size - 2
+                        composerExpr = "(f.slots[$pbase + ${e.params.size - 2}] as $COMPOSER)"
+                    } else { // composable EXTENSION on Composer: the receiver IS the composer
+                        callArgs = slotArgs
+                        nReal = e.params.size
+                        composerExpr = "(f.slots[b + 0] as $COMPOSER)"
+                    }
+                    var call: String
+                    val template = composableWrappers[k]
+                    if (template != null) {
+                        for (i in 0 until nReal) preStmts.add("    val s$i = f.slots[$pbase + $i]")
+                        call = template
+                        for (i in 0 until nReal) call = call.replace("{S:$i}", "s$i")
+                    } else if (hasRecv) {
+                        call = "(f.slots[b + 0] as $recvCast).$target(${callArgs.joinToString(", ")})"
+                    } else {
+                        call = "$target(${callArgs.joinToString(", ")})"
+                    }
+                    val guard = if (e.params.isNotEmpty() || hasRecv) {
+                        "    if (koder.native.ExtTable.hasMissing(f, b, n)) return koder.native.ExtTable.GlueDeclined\n"
+                    } else ""
+                    wrappers.add(
+                        "private fun g_$fid(k: koder.vm.Koder, f: koder.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                                preStmts.joinToString("") { it + "\n" } + guard +
+                                "    val cOuter: @Composable () -> Unit = { $call }\n" +
+                                "    (cOuter as kotlin.Function2<$COMPOSER, kotlin.Int, kotlin.Unit>).invoke($composerExpr, 1)\n" +
+                                "    return kotlin.Unit\n}\n",
+                    )
+                    regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+                    if (builtin?.driver == true) driver = true
+                    return
+                }
+                val template = builtinWrappers[k]
+                var expr: String
+                if (template != null) {
+                    // hand-written wrapper expression: {S:i} raw slot vals (declared here),
+                    // {ARG:i} computed args (casts + suspend trampolines), {RECV} the receiver cast.
+                    // Templates supply their own typing (generic inference) — the generic-ret
+                    // cast is skipped.
+                    for (i in e.params.indices) preStmts.add("    val s$i = f.slots[$pbase + $i]")
+                    expr = template
+                    for (i in e.params.indices) {
+                        expr = expr.replace("{ARG:$i}", slotArgs[i])
+                        expr = expr.replace("{S:$i}", "s$i")
+                    }
+                    if (hasRecv) expr = expr.replace("{RECV}", "(f.slots[b + 0] as $recvCast)")
+                } else if (prop != null) {
+                    setter = name.startsWith("<set-")
+                    expr = if (hasRecv) "(f.slots[b + 0] as $recvCast).$target" else target
+                    if (setter) expr = "$expr = ${slotArgs[0]}"
+                } else {
+                    expr = if (hasRecv) {
+                        "(f.slots[b + 0] as $recvCast).$target(${slotArgs.joinToString(", ")})"
+                    } else {
+                        "$target(${slotArgs.joinToString(", ")})"
+                    }
+                }
+                if (builtin?.blocking == true) {
+                    // the library call parks this thread waiting for other coroutines: release the
+                    // interpreter gate around it
+                    expr = "koder.native.GlueGate.without { $expr }"
+                }
+                // zero-arg generic calls (emptyList<T>) cannot infer their type params from
+                // nothing — supply EXPLICIT type arguments from the declared return type. (A result
+                // cast does NOT drive inference, and member/extension rets carry BOUNDED typevars
+                // that Any? violates — anything gnarlier goes through builtinWrappers.)
+                if (template == null && e.params.isEmpty() && !hasRecv && e.ret.isNotEmpty()) {
+                    val m = genericRe.matchEntire(e.ret)
+                    if (m != null && isClassOwner(m.groups[1]!!.value)) {
+                        val targList = splitParams(m.groups[2]!!.value)
+                        if (targList.all { typevarRe.matches(it) }) {
+                            expr = "$target<" + targList.joinToString(", ") { spell(it, star = false) } + ">()"
+                        }
+                    }
+                }
+                val guard = if (defaults.isNotEmpty()) "" else if (e.params.isNotEmpty() || hasRecv) {
+                    "    if (koder.native.ExtTable.hasMissing(f, b, n)) return koder.native.ExtTable.GlueDeclined\n"
+                } else ""
+                if (setter) {
+                    // an assignment is a STATEMENT — a `return a.b = v` won't compile
+                    wrappers.add(
+                        "private fun g_$fid(k: koder.vm.Koder, f: koder.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                                preStmts.joinToString("") { it + "\n" } + guard +
+                                "    $expr\n    return kotlin.Unit\n}\n",
+                    )
+                } else {
+                    wrappers.add(
+                        "private fun g_$fid(k: koder.vm.Koder, f: koder.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                                preStmts.joinToString("") { it + "\n" } + guard +
+                                "    return $expr\n}\n",
+                    )
+                }
+            }
+
+            regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+            if (builtin?.driver == true) driver = true
+        }
+
+        fun emitCtor(e: ExtDecl) {
+            val k = key(e)
+            if (e.varargIndex != null) {
+                skipped.add(k to "ctor vararg (v0)")
+                return
+            }
+            if (e.params.any { suspendFnArity(it) != null }) {
+                skipped.add(k to "ctor with suspend-fn param (v0)")
+                return
+            }
+            n += 1
+            val fid = n
+            val args = e.params.indices.joinToString(", ") { i -> "(f.slots[b + $i] as ${spell(e.params[i])})" }
+            val guard = if (e.params.isNotEmpty()) {
+                "    if (koder.native.ExtTable.hasMissing(f, b, n)) return koder.native.ExtTable.GlueDeclined\n"
+            } else ""
+            wrappers.add(
+                "private fun g_$fid(k: koder.vm.Koder, f: koder.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                        guard + "    return ${spell(e.owner)}($args)\n}\n",
+            )
+            regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+        }
+
+        /** kind=class: a reference to a library OBJECT — register the real one. If the fq names a
+         * plain class (not an object), the glue build fails loudly on the reference — refine then. */
+        fun emitObject(e: ExtDecl) {
+            val fq = e.owner
+            if (!objects.add(fq)) return
+            regs.add("        ExtTable.regGenObj(\"$fq\") { $fq }")
+        }
+
+        fun generate(exts: List<ExtDecl>, userModules: Set<String>) {
+            val seen = HashSet<String>()
+            for (e in exts) {
+                val k = key(e)
+                if (!seen.add(k)) continue
+                val r = skipReason(e, userModules)
+                if (r != null) {
+                    skipped.add(k to r)
+                    continue
+                }
+                when (e.kind) {
+                    "fun" -> emitFun(e)
+                    "ctor" -> emitCtor(e)
+                    "class" -> emitObject(e)
+                    else -> skipped.add(k to "kind=${e.kind} (v0)")
+                }
+            }
+        }
+
+        fun render(): String {
+            if (needsCompose) {
+                // glue composes: the @Composable lambda trampolines need the annotation;
+                // InternalComposeApi (e.g. Composer.shouldExecute) is @RequiresOptIn(ERROR)
+                addImport("Composable", "androidx.compose.runtime")
+            }
+            val importsText = imports.entries
+                .sortedWith(compareBy({ it.value }, { it.key }))
+                .joinToString("") { entry -> "import ${entry.value}.${entry.key}\n" }
+            val header = if (needsCompose) {
+                "@file:OptIn(androidx.compose.runtime.InternalComposeApi::class)\n"
+            } else ""
+            val regsText = if (regs.isEmpty()) "        // (empty glue)" else regs.joinToString("\n")
+            var extra = ""
+            // arm the interpreter gate whenever ANY glue exists: a binary with a real library may
+            // run interpreted chains on library threads (Ktor's engine threads, kotlinx
+            // dispatchers). Arm-gate-only-on-kotlinx-refs missed the Ktor slice: its suspend calls
+            // are ktor-owned exts, so no kotlinx.coroutines ext ever appears. Plain builds: empty
+            // glue, no arm.
+            if (armGate || regs.isNotEmpty()) extra += "        koder.native.GlueGate.arm()\n"
+            if (driver) {
+                extra += "        koder.interop.SuspendLauncher.driver = { k, c, a -> glueDriverMain(k, c, a) }\n"
+                wrappers.add(
+                    "/** suspend-main boot through the REAL runBlocking: the interpreted\n" +
+                            " * main chain composes with native library coroutines. */\n" +
+                            "private fun glueDriverMain(k: koder.vm.Koder, code: koder.vm.Code, args: Array<Any?>): Any? =\n" +
+                            "    koder.native.GlueGate.without {\n" +
+                            "        runBlocking<kotlin.Any?> {\n" +
+                            "            kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<kotlin.Any?> { cont ->\n" +
+                            "                val kcont = koder.interop.KoderContinuation(k, cont)\n" +
+                            "                val slots = arrayOfNulls<kotlin.Any?>(code.slotCount + 1)\n" +
+                            "                for (i in args.indices) if (i < code.slotCount) slots[i] = args[i]\n" +
+                            "                val frame = koder.vm.Frame(code, 0, slots, null, -1, null, kcont)\n" +
+                            "                val r = k.interpreter.execute(frame)\n" +
+                            "                if (r === koder.vm.KSuspended) kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED else r\n" +
+                            "            }\n" +
+                            "        }\n" +
+                            "    }\n",
+                )
+            }
+            return "// GENERATED glue — DO NOT EDIT (koder glue generator, koder-native kgen port).\n" +
+                    "// Glue for the REAL libraries compiled into this binary (koder-native docs/ARCHITECTURE.md §5).\n" +
+                    header + "package koder.native\n\n" +
+                    importsText + "\n" +
+                    "object GeneratedGlue {\n" +
+                    "    fun init() {\n" +
+                    regsText + "\n" +
+                    extra + "\n" +
+                    "    }\n" +
+                    "}\n\n" +
+                    wrappers.joinToString("\n") + "\n"
+        }
+    }
+
+    /**
+     * Generates the glue text for the union of the given KIR dumps. `userModules` are hot-reloadable
+     * KIR app modules: their decls are resolved in the VM, so no glue is generated for them.
+     */
+    fun generate(inputs: List<Path>, userModules: Set<String>): Result {
+        val gen = Gen()
+        val exts = inputs.flatMap { parseExts(it) }
+        gen.generate(exts, userModules)
+        return Result(glue = gen.render(), wrapperCount = gen.n, skipped = gen.skipped.toList())
+    }
+}

@@ -1,0 +1,148 @@
+(ext id=100000 kind=ctor owner="kotlin.Any" params=[])
+(ext id=100001 kind=fun owner="kotlin.collections" name="mutableListOf" params=[] ret="kotlin.collections.MutableList<T>" flags=[inline])
+(ext id=100002 kind=fun owner="kotlin.Int" name="plus" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100003 kind=fun owner="kotlin.collections.MutableList" name="add" params=[E] ret="kotlin.Boolean" flags=[])
+(ext id=100004 kind=fun owner="kotlin.collections" name="takeLast" params=[kotlin.Int] ret="kotlin.collections.List<T>" recv="kotlin.collections.List<T>" flags=[])
+(kir "1.0" module="domain")
+(file #41 path="domain.kt")
+(class #1 key="domain.CounterModel" kind=class super=[kotlin.Any]
+  (fun #3 key="domain.CounterModel.<init>(kotlin.Int)" name="<init>" ret="domain.CounterModel" flags=[ctor] primary=true this="#2"
+    (param #4 kind=regular name="initial" type="kotlin.Int")
+    (delegating @100000
+    )
+    (init-fields #1)
+  )
+  (field #5 name="count" type="kotlin.Int" owner="domain.CounterModel" this="#2"
+    (var #4)
+  )
+  (fun #6 key="domain.CounterModel.<get-count>()" name="<get-count>" ret="kotlin.Int" flags=[] accessor=true
+    (param #7 kind=dispatch name="<this>" type="domain.CounterModel")
+    (return #6
+      (getfield #5
+        (var #7)
+      )
+    )
+  )
+  (fun #8 key="domain.CounterModel.<set-count>(kotlin.Int)" name="<set-count>" ret="kotlin.Unit" flags=[] accessor=true
+    (param #9 kind=dispatch name="<this>" type="domain.CounterModel")
+    (param #10 kind=regular name="<set-?>" type="kotlin.Int")
+    (setfield #5
+      (var #9)
+      (var #10)
+    )
+  )
+  (field #11 name="step" type="kotlin.Int" owner="domain.CounterModel" this="#2"
+    (const int 1)
+  )
+  (fun #12 key="domain.CounterModel.<get-step>()" name="<get-step>" ret="kotlin.Int" flags=[] accessor=true
+    (param #13 kind=dispatch name="<this>" type="domain.CounterModel")
+    (return #12
+      (getfield #11
+        (var #13)
+      )
+    )
+  )
+  (fun #14 key="domain.CounterModel.<set-step>(kotlin.Int)" name="<set-step>" ret="kotlin.Unit" flags=[] accessor=true
+    (param #15 kind=dispatch name="<this>" type="domain.CounterModel")
+    (param #16 kind=regular name="<set-?>" type="kotlin.Int")
+    (setfield #11
+      (var #15)
+      (var #16)
+    )
+  )
+  (field #17 name="history" type="kotlin.collections.MutableList<kotlin.Int>" owner="domain.CounterModel" this="#2"
+    (call kind=static @100001 targs=[kotlin.Int]
+    )
+  )
+  (fun #18 key="domain.CounterModel.<get-history>()" name="<get-history>" ret="kotlin.collections.MutableList<kotlin.Int>" flags=[] accessor=true
+    (param #19 kind=dispatch name="<this>" type="domain.CounterModel")
+    (return #18
+      (getfield #17
+        (var #19)
+      )
+    )
+  )
+  (fun #20 key="domain.CounterModel.increment()" name="increment" ret="kotlin.Int" flags=[]
+    (param #21 kind=dispatch name="<this>" type="domain.CounterModel")
+    (call kind=virtual #8
+      (var #21)
+      (call kind=virtual @100002
+        (call kind=virtual #6
+          (var #21)
+        )
+        (call kind=virtual #12
+          (var #21)
+        )
+      )
+    )
+    (typeop to-unit type="kotlin.Unit"
+      (call kind=virtual @100003
+        (call kind=virtual #18
+          (var #21)
+        )
+        (call kind=virtual #6
+          (var #21)
+        )
+      )
+    )
+    (return #20
+      (call kind=virtual #6
+        (var #21)
+      )
+    )
+  )
+  (fun #22 key="domain.CounterModel.setStep(kotlin.Int)" name="setStep" ret="kotlin.Unit" flags=[]
+    (param #23 kind=dispatch name="<this>" type="domain.CounterModel")
+    (param #24 kind=regular name="s" type="kotlin.Int")
+    (call kind=virtual #14
+      (var #23)
+      (var #24)
+    )
+  )
+  (fun #25 key="domain.CounterModel.label(kotlin.Int)" name="label" ret="kotlin.String" flags=[]
+    (param #26 kind=dispatch name="<this>" type="domain.CounterModel")
+    (param #27 kind=regular name="v" type="kotlin.Int")
+    (return #25
+      (concat
+        (const string "count=")
+        (var #27)
+      )
+    )
+  )
+  (fun #28 key="domain.CounterModel.marker()" name="marker" ret="kotlin.String" flags=[]
+    (param #29 kind=dispatch name="<this>" type="domain.CounterModel")
+    (return #28
+      (concat
+        (const string "step=")
+        (call kind=virtual #12
+          (var #29)
+        )
+      )
+    )
+  )
+  (fun #30 key="domain.CounterModel.snapshot()" name="snapshot" ret="kotlin.String" flags=[]
+    (param #31 kind=dispatch name="<this>" type="domain.CounterModel")
+    (return #30
+      (concat
+        (call kind=virtual #28
+          (var #31)
+        )
+        (const string " last=")
+        (call kind=static @100004 targs=[kotlin.Int]
+          (call kind=virtual #18
+            (var #31)
+          )
+          (const int 2)
+        )
+      )
+    )
+  )
+)
+(field #39 name="domain_CounterModel$stable" type="kotlin.Int" owner="DomainKt" static=true
+  (const int 8)
+)
+(fun #40 key="DomainKt.domain_CounterModel$stableprop_getter()" name="domain_CounterModel$stableprop_getter" ret="kotlin.Int" flags=[]
+  (return #40
+    (getfield #39)
+  )
+)

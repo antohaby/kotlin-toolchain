@@ -1,0 +1,381 @@
+(ext id=100000 kind=fun owner="androidx.compose.runtime.Composer" name="startRestartGroup" params=[kotlin.Int] ret="androidx.compose.runtime.Composer" flags=[])
+(ext id=100001 kind=fun owner="kotlin.internal.ir" name="EQEQ" params=[kotlin.Any?,kotlin.Any?] ret="kotlin.Boolean" flags=[])
+(ext id=100002 kind=fun owner="kotlin.Int" name="and" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100003 kind=fun owner="kotlin.Int" name="or" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100004 kind=fun owner="androidx.compose.runtime.Composer" name="changedInstance" params=[kotlin.Any?] ret="kotlin.Boolean" flags=[])
+(ext id=100005 kind=fun owner="androidx.compose.runtime.Composer" name="changed" params=[kotlin.Int] ret="kotlin.Boolean" flags=[])
+(ext id=100006 kind=fun owner="androidx.compose.runtime.Composer" name="changed" params=[kotlin.Any?] ret="kotlin.Boolean" flags=[])
+(ext id=100007 kind=fun owner="androidx.compose.runtime.Composer" name="shouldExecute" params=[kotlin.Boolean,kotlin.Int] ret="kotlin.Boolean" flags=[])
+(ext id=100008 kind=fun owner="kotlin.Boolean" name="not" params=[] ret="kotlin.Boolean" flags=[])
+(ext id=100009 kind=fun owner="androidx.compose.runtime" name="isTraceInProgress" params=[] ret="kotlin.Boolean" flags=[])
+(ext id=100010 kind=fun owner="androidx.compose.runtime" name="traceEventStart" params=[kotlin.Int,kotlin.Int,kotlin.Int,kotlin.String] ret="kotlin.Unit" flags=[])
+(ext id=100011 kind=fun owner="androidx.compose.runtime" name="ComposeNode" params=[kotlin.Function0<T>,kotlin.Function1<androidx.compose.runtime.Updater<T>,kotlin.Unit>,kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int] ret="kotlin.Unit" flags=[inline])
+(ext id=100012 kind=ctor owner="infra.Node" params=[kotlin.String])
+(ext id=100013 kind=fun owner="androidx.compose.runtime.Updater" name="set" params=[V,kotlin.Function2<T,V,kotlin.Unit>] ret="kotlin.Unit" flags=[])
+(ext id=100014 kind=fun owner="infra.Node" name="<set-text>" params=[kotlin.String] ret="kotlin.Unit" flags=[])
+(ext id=100015 kind=fun owner="kotlin.String" name="plus" params=[kotlin.Any?] ret="kotlin.String" flags=[])
+(ext id=100016 kind=fun owner="domain.CounterModel" name="label" params=[kotlin.Int] ret="kotlin.String" flags=[])
+(ext id=100017 kind=fun owner="kotlin.Int" name="rem" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100018 kind=fun owner="androidx.compose.runtime.Composer" name="startReplaceGroup" params=[kotlin.Int] ret="kotlin.Unit" flags=[])
+(ext id=100019 kind=fun owner="androidx.compose.runtime" name="ComposeNode" params=[kotlin.Function0<T>,kotlin.Function1<androidx.compose.runtime.Updater<T>,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int] ret="kotlin.Unit" flags=[inline])
+(ext id=100020 kind=fun owner="androidx.compose.runtime.Composer" name="endReplaceGroup" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100021 kind=fun owner="androidx.compose.runtime" name="traceEventEnd" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100022 kind=fun owner="androidx.compose.runtime.Composer" name="skipToGroupEnd" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100023 kind=fun owner="androidx.compose.runtime.Composer" name="endRestartGroup" params=[] ret="androidx.compose.runtime.ScopeUpdateScope?" flags=[])
+(ext id=100024 kind=fun owner="androidx.compose.runtime.ScopeUpdateScope" name="updateScope" params=[kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>] ret="kotlin.Unit" flags=[])
+(ext id=100025 kind=fun owner="androidx.compose.runtime" name="updateChangedFlags" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(kir "1.0" module="shared")
+(file #35 path="shared.kt")
+(fun #1 key="SharedKt.CounterNode(domain.CounterModel,kotlin.Int,kotlin.String,androidx.compose.runtime.Composer?,kotlin.Int)" name="CounterNode" ret="kotlin.Unit" flags=[]
+  (param #2 kind=regular name="model" type="domain.CounterModel")
+  (param #3 kind=regular name="count" type="kotlin.Int")
+  (param #4 kind=regular name="extra" type="kotlin.String")
+  (param #5 kind=regular name="$composer" type="androidx.compose.runtime.Composer?")
+  (param #6 kind=regular name="$changed" type="kotlin.Int")
+  (vardecl #7 name="$composer" type="androidx.compose.runtime.Composer?" var=true
+    (var #5)
+  )
+  (setvar #7
+    (call kind=virtual @100000
+      (var #7)
+      (const int 1367635635)
+    )
+  )
+  (vardecl #8 name="$dirty" type="kotlin.Int" var=true
+    (var #6)
+  )
+  (when
+    (branch
+      (call kind=static @100001
+        (call kind=virtual @100002
+          (var #6)
+          (const int 6)
+        )
+        (const int 0)
+      )
+      (setvar #8
+        (call kind=virtual @100003
+          (var #8)
+          (when
+            (branch
+              (call kind=virtual @100004
+                (var #7)
+                (var #2)
+              )
+              (const int 4)
+            )
+            (branch
+              (const boolean true)
+              (const int 2)
+            )
+          )
+        )
+      )
+    )
+  )
+  (when
+    (branch
+      (call kind=static @100001
+        (call kind=virtual @100002
+          (var #6)
+          (const int 48)
+        )
+        (const int 0)
+      )
+      (setvar #8
+        (call kind=virtual @100003
+          (var #8)
+          (when
+            (branch
+              (call kind=virtual @100005
+                (var #7)
+                (var #3)
+              )
+              (const int 32)
+            )
+            (branch
+              (const boolean true)
+              (const int 16)
+            )
+          )
+        )
+      )
+    )
+  )
+  (when
+    (branch
+      (call kind=static @100001
+        (call kind=virtual @100002
+          (var #6)
+          (const int 384)
+        )
+        (const int 0)
+      )
+      (setvar #8
+        (call kind=virtual @100003
+          (var #8)
+          (when
+            (branch
+              (call kind=virtual @100006
+                (var #7)
+                (var #4)
+              )
+              (const int 256)
+            )
+            (branch
+              (const boolean true)
+              (const int 128)
+            )
+          )
+        )
+      )
+    )
+  )
+  (when
+    (branch
+      (call kind=virtual @100007
+        (var #7)
+        (call kind=virtual @100008
+          (call kind=static @100001
+            (call kind=virtual @100002
+              (var #8)
+              (const int 147)
+            )
+            (const int 146)
+          )
+        )
+        (call kind=virtual @100002
+          (var #8)
+          (const int 1)
+        )
+      )
+      (block type="kotlin.Unit"
+        (when
+          (branch
+            (call kind=static @100009
+            )
+            (call kind=static @100010
+              (const int 1367635635)
+              (var #8)
+              (const int -1)
+              (const string "shared.CounterNode (shared.kt:14)")
+            )
+          )
+        )
+        (call kind=static @100011 targs=[infra.Node,infra.NodeApplier]
+          (funexpr type="kotlin.Function0<infra.Node>"
+            (fun #9 key="<local>.<anonymous>()" name="<anonymous>" ret="infra.Node" flags=[]
+              (return #9
+                (new @100012
+                  (const string "counter")
+                )
+              )
+            )
+          )
+          (funexpr type="kotlin.Function1<androidx.compose.runtime.Updater<infra.Node>,kotlin.Unit>"
+            (fun #10 key="<local>.<anonymous>()" name="<anonymous>" ret="kotlin.Unit" flags=[]
+              (param #11 kind=extension name="$this$ComposeNode" type="androidx.compose.runtime.Updater<infra.Node>")
+              (call kind=virtual @100013 targs=[kotlin.Int]
+                (var #11)
+                (var #3)
+                (funexpr type="kotlin.Function2<infra.Node,kotlin.Int,kotlin.Unit>"
+                  (fun #12 key="<local>.<anonymous>(kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                    (param #13 kind=extension name="$this$set" type="infra.Node")
+                    (param #14 kind=regular name="v" type="kotlin.Int")
+                    (call kind=virtual @100014
+                      (var #13)
+                      (call kind=virtual @100015
+                        (call kind=virtual @100016
+                          (var #2)
+                          (var #14)
+                        )
+                        (var #4)
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (funexpr type="kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>"
+            (fun #15 key="<local>.<anonymous>(androidx.compose.runtime.Composer?,kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+              (param #16 kind=regular name="$composer" type="androidx.compose.runtime.Composer?")
+              (param #17 kind=regular name="$changed" type="kotlin.Int")
+              (vardecl #18 name="$composer" type="androidx.compose.runtime.Composer?" var=true
+                (var #16)
+              )
+              (block type="kotlin.Unit"
+                (when
+                  (branch
+                    (call kind=static @100001
+                      (call kind=virtual @100017
+                        (var #3)
+                        (const int 2)
+                      )
+                      (const int 0)
+                    )
+                    (block type="kotlin.Unit"
+                      (call kind=virtual @100018
+                        (var #18)
+                        (const int -1015140476)
+                      )
+                      (block type="kotlin.Unit"
+                        (call kind=static @100019 targs=[infra.Node,infra.NodeApplier]
+                          (funexpr type="kotlin.Function0<infra.Node>"
+                            (fun #19 key="<local>.<anonymous>()" name="<anonymous>" ret="infra.Node" flags=[]
+                              (return #19
+                                (new @100012
+                                  (const string "even")
+                                )
+                              )
+                            )
+                          )
+                          (funexpr type="kotlin.Function1<androidx.compose.runtime.Updater<infra.Node>,kotlin.Unit>"
+                            (fun #20 key="<local>.<anonymous>()" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                              (param #21 kind=extension name="$this$ComposeNode" type="androidx.compose.runtime.Updater<infra.Node>")
+                              (call kind=virtual @100013 targs=[kotlin.Int]
+                                (var #21)
+                                (var #3)
+                                (funexpr type="kotlin.Function2<infra.Node,kotlin.Int,kotlin.Unit>"
+                                  (fun #22 key="<local>.<anonymous>(kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                                    (param #23 kind=extension name="$this$set" type="infra.Node")
+                                    (param #24 kind=regular name="v" type="kotlin.Int")
+                                    (call kind=virtual @100014
+                                      (var #23)
+                                      (concat
+                                        (const string "even=")
+                                        (var #24)
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                          (var #18)
+                          (const int 6)
+                        )
+                      )
+                      (call kind=virtual @100020
+                        (var #18)
+                      )
+                    )
+                  )
+                  (branch
+                    (const boolean true)
+                    (block type="kotlin.Unit"
+                      (call kind=virtual @100018
+                        (var #18)
+                        (const int -1015030922)
+                      )
+                      (call kind=virtual @100020
+                        (var #18)
+                      )
+                      (block type="kotlin.Unit"
+                      )
+                    )
+                  )
+                )
+                (call kind=static @100019 targs=[infra.Node,infra.NodeApplier]
+                  (funexpr type="kotlin.Function0<infra.Node>"
+                    (fun #25 key="<local>.<anonymous>()" name="<anonymous>" ret="infra.Node" flags=[]
+                      (return #25
+                        (new @100012
+                          (const string "leaf")
+                        )
+                      )
+                    )
+                  )
+                  (funexpr type="kotlin.Function1<androidx.compose.runtime.Updater<infra.Node>,kotlin.Unit>"
+                    (fun #26 key="<local>.<anonymous>()" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                      (param #27 kind=extension name="$this$ComposeNode" type="androidx.compose.runtime.Updater<infra.Node>")
+                      (call kind=virtual @100013 targs=[kotlin.Int]
+                        (var #27)
+                        (var #3)
+                        (funexpr type="kotlin.Function2<infra.Node,kotlin.Int,kotlin.Unit>"
+                          (fun #28 key="<local>.<anonymous>(kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                            (param #29 kind=extension name="$this$set" type="infra.Node")
+                            (param #30 kind=regular name="v" type="kotlin.Int")
+                            (call kind=virtual @100014
+                              (var #29)
+                              (concat
+                                (const string "leaf=")
+                                (var #30)
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                  (var #18)
+                  (const int 6)
+                )
+              )
+            )
+          )
+          (var #7)
+          (const int 6)
+        )
+        (when
+          (branch
+            (call kind=static @100009
+            )
+            (call kind=static @100021
+            )
+          )
+        )
+      )
+    )
+    (branch
+      (const boolean true)
+      (call kind=virtual @100022
+        (var #7)
+      )
+    )
+  )
+  (block type="kotlin.Unit"
+    (block type="kotlin.Unit"
+      (vardecl #31 name="tmp0_safe_receiver" type="androidx.compose.runtime.ScopeUpdateScope?"
+        (call kind=virtual @100023
+          (var #7)
+        )
+      )
+      (when
+        (branch
+          (call kind=static @100001
+            (var #31)
+            (const null null)
+          )
+          (const null null)
+        )
+        (branch
+          (const boolean true)
+          (call kind=virtual @100024
+            (var #31)
+            (funexpr type="kotlin.Function2<androidx.compose.runtime.Composer?,kotlin.Int,kotlin.Unit>"
+              (fun #32 key="<local>.<anonymous>(androidx.compose.runtime.Composer?,kotlin.Int)" name="<anonymous>" ret="kotlin.Unit" flags=[]
+                (param #33 kind=regular name="$composer" type="androidx.compose.runtime.Composer?")
+                (param #34 kind=regular name="$force" type="kotlin.Int")
+                (return #32
+                  (call kind=static #1
+                    (var #2)
+                    (var #3)
+                    (var #4)
+                    (var #33)
+                    (call kind=static @100025
+                      (call kind=virtual @100003
+                        (var #6)
+                        (const int 1)
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)

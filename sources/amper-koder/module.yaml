@@ -14,3 +14,7 @@ dependencies:
   - //sources/libraries/async-processes: exported
   - $libs.kotlinx.coroutines.core
   - $libs.tinylog.impl
+
+test-dependencies:
+  - //sources/test-base
+  - $libs.junit.jupiter.params
