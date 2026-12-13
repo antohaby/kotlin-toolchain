@@ -15,11 +15,11 @@ import java.nio.file.Files
 import kotlin.io.path.readText
 
 /**
- * Reports on and stops the hot compiler daemon pool (`kotlin run --koder` leaves daemons
- * alive on purpose — that is what keeps compiler sessions hot between invocations).
+ * Reports on and stops the hot compiler daemon (`kotlin run --koder` leaves it alive on
+ * purpose — that is what keeps the compiler session hot between invocations).
  *
- *   kotlin koder-daemon status       — list every module's daemon and its last transaction
- *   kotlin koder-daemon stop         — stop all daemons (or one with -m)
+ *   kotlin koder-daemon status       — the daemon's last wave, per compilation unit
+ *   kotlin koder-daemon stop         — stop the daemon
  */
 internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemon") {
 
@@ -28,7 +28,7 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
     private val action by argument(help = "What to do with the hot compiler daemons: 'status' or 'stop'").enum<Action>()
 
     private val module by moduleOption(
-        help = "Only affect the daemon of this module (default: all modules with a daemon)",
+        help = "Only affect the daemon state directory with this name (default: all of them)",
     )
 
     override fun help(context: Context): String =
@@ -37,14 +37,11 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
     override fun helpEpilog(context: Context): String = """
         **Examples:**
         ```
-        # show every daemon and its last hot compile
+        # show the daemon and every unit's last hot compile
         kotlin koder-daemon status
 
-        # stop all daemons
+        # stop the daemon
         kotlin koder-daemon stop
-
-        # stop just one module's daemon
-        kotlin koder-daemon stop -m webstore
         ```
     """.trimIndent()
 

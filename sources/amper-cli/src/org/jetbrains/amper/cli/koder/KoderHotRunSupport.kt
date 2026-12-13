@@ -16,6 +16,7 @@ import org.jetbrains.amper.frontend.Platform
 import org.jetbrains.amper.jvm.getDefaultJdkInCommand
 import org.jetbrains.amper.koder.HotDaemonClient
 import org.jetbrains.amper.koder.HotDaemonManager
+import org.jetbrains.amper.koder.HotReloadEventWatcher
 import org.jetbrains.amper.koder.KoderHotRunPlan
 import org.jetbrains.amper.koder.KoderModulePlan
 import org.jetbrains.amper.processes.ProcessInput
@@ -25,6 +26,8 @@ import org.jetbrains.amper.tasks.CommonTaskType
 import org.jetbrains.amper.tasks.DownloadCompilerPluginsTask
 import org.jetbrains.amper.tasks.getTaskName
 import org.jetbrains.amper.tasks.jvm.JvmRuntimeClasspathTask
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -66,19 +69,30 @@ internal object KoderHotRun {
     ) {
         require(Platform.JVM in module.leafPlatforms) { "KoDeR mode only supports JVM modules" }
         val plan = buildKoderPlan(cliContext, model, module, consolePort)
-        prepareHotSession(plan)
+        val daemons = prepareHotSession(plan)
 
         logger.info(
             "Running '${module.userReadableName}' under KoDeR " +
                     "(${plan.modules.size} hot module(s): ${plan.modules.joinToString { it.moduleName }}; " +
                     "console + API on ${plan.appUrl})",
         )
-        cliContext.processRunner.runProcess(
-            workingDir = workingDir,
-            command = appCommand(plan, userJvmArgs, programArgs),
-            outputMode = ProcessOutputMode.Inherit,
-            input = ProcessInput.Inherit,
-        )
+        coroutineScope {
+            // While the app runs, turn every daemon transaction into info-log events:
+            // hot compile time, the reload the VM reports, and the total round trip.
+            val watcher = launch {
+                HotReloadEventWatcher.watch(daemons) { event -> logger.info(event) }
+            }
+            try {
+                cliContext.processRunner.runProcess(
+                    workingDir = workingDir,
+                    command = appCommand(plan, userJvmArgs, programArgs),
+                    outputMode = ProcessOutputMode.Inherit,
+                    input = ProcessInput.Inherit,
+                )
+            } finally {
+                watcher.cancel()
+            }
+        }
         // The app process is a child of the CLI and dies with it; the daemons stay hot.
     }
 
@@ -113,12 +127,19 @@ internal object KoderHotRun {
             )
 
         val hotCompiler = resolveHotCompiler(cliContext)
+        val hotModuleNames = hotModules.mapTo(hashSetOf()) { it.userReadableName }
 
         val modulePlans = hotModules.map { hotModule ->
             val config = koderPluginConfigOf(hotModule)
             val runtimeClasspath = runtimeClasspathByModule[hotModule]?.jvmRuntimeClasspath
                 ?: userReadableError("No runtime classpath resolved for '${hotModule.userReadableName}'")
-            modulePlan(hotModule, config, koderPluginJar, runtimeClasspath, cliContext)
+            val dependsOn = hotModule.fragments
+                .filter { !it.isTest }
+                .flatMap { fragment -> fragment.externalDependencies.filterIsInstance<LocalModuleDependency>() }
+                .map { it.module.userReadableName }
+                .filter { it in hotModuleNames }
+                .distinct()
+            modulePlan(hotModule, config, koderPluginJar, runtimeClasspath, cliContext, dependsOn)
         }
 
         val appClasspath = modulePlans.last().compileClasspath
@@ -131,6 +152,7 @@ internal object KoderHotRun {
             kotlinRepo = hotCompiler.repo,
             hotJar = hotCompiler.hotJar,
             kotlinCompilerJar = hotCompiler.kotlinCompilerJar,
+            multiDaemonDir = cliContext.buildOutputRoot.path.resolve("koder-hot/multi"),
         )
     }
 
@@ -180,6 +202,7 @@ internal object KoderHotRun {
         pluginClasspath: List<Path>,
         runtimeClasspath: List<Path>,
         cliContext: ProjectCliContext,
+        dependsOn: List<String>,
     ): KoderModulePlan {
         if (config == null) userReadableError(moduleDoesNotApplyPluginMessage(module))
         // plugin options may be relative to the project root; the daemon always gets absolute paths
@@ -209,52 +232,49 @@ internal object KoderHotRun {
             pluginOptions = config.options.associate { option -> option.name to option.value },
             kirArtifact = kirOutputDir.resolve("$sanitizedModuleName.kir"),
             daemonDir = cliContext.buildOutputRoot.path.resolve("koder-hot/${module.userReadableName}"),
+            dependsOnModules = dependsOn,
         )
     }
 
     /**
-     * Ensures every hot module's daemon is alive, has a fresh green KIR artifact, and
-     * pushes to the application URL from the plan. Returns module name -> control port.
+     * Ensures the multi-unit hot compiler daemon is alive, has finished a green cold
+     * wave, and pushes to the application URL from the plan. Returns unit name ->
+     * control port (every unit is served by the one daemon).
      */
     internal suspend fun prepareHotSession(plan: KoderHotRunPlan): Map<String, Int> {
-        val ports = LinkedHashMap<String, Int>()
-        for (module in plan.modules) {
-            val daemon = HotDaemonManager.ensureDaemon(plan, module)
-            val port = requireNotNull(daemon.controlPort) { "daemon started without a control surface" }
-            if (daemon.reused) {
-                logger.info("Reusing the hot compiler daemon for '${module.moduleName}' (session stays warm)")
-                // The task graph may have rewritten the KIR artifact with a cold compile in the
-                // meantime; one warm daemon transaction (~0.1–0.3 s) puts the daemon's own
-                // artifact back, so the app and all future pushes come from one compiler state.
-                val result = HotDaemonClient.compile(port)
-                    ?: userReadableError(
-                        "Hot compiler daemon for '${module.moduleName}' stopped responding; " +
-                                "see ${module.daemonLogFile.absolutePathString()}",
-                    )
-                if (""""state":"GREEN"""" !in result) {
-                    userReadableError(
-                        "The hot compiler reported compile errors in '${module.moduleName}':\n" +
-                                daemonDiagnostics(module),
-                    )
-                }
-            } else {
-                logger.info("Started a hot compiler daemon for '${module.moduleName}'")
-                val cold = HotDaemonManager.awaitFirstTransaction(port, timeout = 3.minutes)
-                    ?: userReadableError(
-                        "Hot compiler daemon for '${module.moduleName}' did not finish its cold compile; " +
-                                "see ${module.daemonLogFile.absolutePathString()}",
-                    )
-                if (""""state":"GREEN"""" !in cold) {
-                    userReadableError("Module '${module.moduleName}' does not compile:\n" + daemonDiagnostics(module))
-                }
+        val daemon = HotDaemonManager.ensureDaemon(plan)
+        val port = requireNotNull(daemon.controlPort) { "daemon started without a control surface" }
+        if (daemon.reused) {
+            logger.info(
+                "Reusing the multi-unit hot compiler daemon (${plan.modules.size} unit(s): " +
+                        "${plan.modules.joinToString { it.moduleName }}; session stays warm)",
+            )
+            // The task graph may have rewritten the KIR artifacts with cold compiles in
+            // the meantime; one warm wave puts the daemon's own artifacts back, so the
+            // app and all future pushes come from one compiler state.
+            val result = HotDaemonClient.compile(port)
+                ?: userReadableError(
+                    "Hot compiler daemon stopped responding; see ${plan.multiDaemonLogFile.absolutePathString()}",
+                )
+            if (""""state":"GREEN"""" !in result) {
+                userReadableError("The hot compiler reported compile errors:\n" + daemonDiagnostics(plan))
             }
-
-            if (!HotDaemonClient.setTarget(port, plan.appUrl)) {
-                userReadableError("Could not point the hot daemon at the application (${plan.appUrl})")
+        } else {
+            logger.info("Started the multi-unit hot compiler daemon (${plan.modules.size} compilation unit(s))")
+            val cold = HotDaemonManager.awaitFirstWave(port, timeout = 3.minutes)
+                ?: userReadableError(
+                    "Hot compiler daemon did not finish its cold wave; " +
+                            "see ${plan.multiDaemonLogFile.absolutePathString()}",
+                )
+            if (""""state":"GREEN"""" !in cold) {
+                userReadableError("The project does not compile:\n" + daemonDiagnostics(plan))
             }
-            ports[module.moduleName] = port
         }
-        return ports
+
+        if (!HotDaemonClient.setTarget(port, plan.appUrl)) {
+            userReadableError("Could not point the hot daemon at the application (${plan.appUrl})")
+        }
+        return plan.modules.associate { module -> module.moduleName to port }
     }
 
     /** The command that forks the application under the KoDeR VM. */
@@ -309,10 +329,10 @@ internal object KoderHotRun {
         return HotCompilerArtifacts(repo, hotJar, compilerJar)
     }
 
-    private fun daemonDiagnostics(module: KoderModulePlan): String {
-        val log = module.daemonLogFile
+    private fun daemonDiagnostics(plan: KoderHotRunPlan): String {
+        val log = plan.multiDaemonLogFile
         return if (Files.exists(log)) {
-            log.toFile().readLines().takeLast(40).joinToString("\n")
+            log.toFile().readLines().takeLast(60).joinToString("\n")
         } else {
             "<no daemon log at $log>"
         }

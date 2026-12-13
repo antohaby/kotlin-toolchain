@@ -14,8 +14,8 @@ import kotlin.io.path.absolutePathString
  * backportable) independent of the frontend schema.
  *
  * A [KoderHotRunPlan] holds one [KoderModulePlan] per hot module of the application —
- * a multi-module project gets one resident hot compiler session per module, all pushing
- * into the same running application.
+ * every module is one compilation unit of the single multi-unit hot compiler daemon,
+ * all pushing into the same running application.
  */
 data class KoderModulePlan(
     /** Toolchain module name; also the `-module-name` of the daemon and the KIR artifact base name. */
@@ -32,6 +32,8 @@ data class KoderModulePlan(
     val kirArtifact: Path,
     /** Per-module daemon state directory (control handshake, status, log). */
     val daemonDir: Path,
+    /** Names of the hot modules this module depends on — the multi-unit descriptor's edges. */
+    val dependsOnModules: List<String> = emptyList(),
 ) {
     val controlFile: Path get() = daemonDir.resolve("control.json")
     val statusFile: Path get() = daemonDir.resolve("status.json")
@@ -58,7 +60,7 @@ data class KoderHotRunPlan(
     /**
      * Every hot module of the run in topological order — dependencies first, the
      * application module last — so the VM loads KIR artifacts in a well-defined order
-     * and each module keeps its own resident hot compiler session.
+     * and each module is one compilation unit of the multi-unit hot compiler daemon.
      */
     val modules: List<KoderModulePlan>,
     /** Classpath to fork `koder.MainKt` with — includes the KoDeR runtime jar and all app dependencies. */
@@ -73,6 +75,8 @@ data class KoderHotRunPlan(
     val hotJar: Path,
     /** The kotlin-compiler.jar the daemon runs against, inside [kotlinRepo]. */
     val kotlinCompilerJar: Path,
+    /** State directory of the ONE multi-unit hot compiler daemon serving every module. */
+    val multiDaemonDir: Path,
 ) {
     /** The module plan of the application being run. */
     val appModulePlan: KoderModulePlan
@@ -83,8 +87,25 @@ data class KoderHotRunPlan(
 
     /**
      * The push URL green KIR artifacts are sent to: the KoDeR console of the app process
-     * currently being launched. Re-retargeting every daemon via the control API is
+     * currently being launched. Re-retargeting the daemon via the control API is
      * what keeps its compiler session hot across CLI invocations.
      */
     val appUrl: String get() = "http://localhost:$consolePort"
+
+    val multiControlFile: Path get() = multiDaemonDir.resolve("control.json")
+    val multiStatusFile: Path get() = multiDaemonDir.resolve("status.json")
+    val multiDaemonLogFile: Path get() = multiDaemonDir.resolve("daemon.log")
+    val multiDescriptorFile: Path get() = multiDaemonDir.resolve("project.json")
+
+    /**
+     * The fingerprint of the whole multi-unit daemon: every module's sources, classpath
+     * and plugins, the dependency edges and the hot compiler jar. A reused daemon must
+     * have been started from the very same project shape.
+     */
+    fun multiDaemonFingerprint(): String = buildString {
+        modules.forEach { module ->
+            append(module.daemonFingerprint(hotJar))
+            append("dependsOn=").append(module.dependsOnModules.joinToString(",")).append('\n')
+        }
+    }
 }

@@ -173,42 +173,41 @@ internal class KoderMcpServerCommand : AmperProjectAwareCommand(name = "koder-mc
                     } else {
                         appJob!!.cancel()
                         McpToolResult(
-                            "Application stopped; hot compiler daemons kept warm " +
-                                    "(${daemonPorts.size} module(s): ${daemonPorts.keys.joinToString()})",
+                            "Application stopped; the multi-unit hot compiler daemon stays warm " +
+                                    "(${daemonPorts.size} unit(s): ${daemonPorts.keys.joinToString()})",
                         )
                     }
                 },
             ),
             McpTool(
                 name = "koder_hot_compile",
-                description = "Run one hot compile transaction right now through the resident daemons (synchronous). " +
-                        "Green results are pushed into the running application automatically. Use after editing " +
-                        "source files when you need immediate compile feedback; the daemons also compile on every " +
-                        "change they detect by themselves. A multi-module project has one daemon per hot module — " +
-                        "pass 'module' to compile just one, or omit it to compile every hot module.",
+                description = "Run one hot compile wave right now through the resident multi-unit daemon " +
+                        "(synchronous). Green results are pushed into the running application automatically. Use " +
+                        "after editing source files when you need immediate compile feedback; the daemon also " +
+                        "compiles on every change it detects by itself. One wave recompiles every dirty unit of " +
+                        "the project (dependents follow changed upstream outputs automatically).",
                 inputSchema = """{"type":"object","properties":{"module":{"type":"string","description":"only compile this module (default: every hot module)"}},"required":[]}""",
                 handler = { args ->
                     ensureSession()
                     val requested = args["module"] as? String
-                    val targets = if (requested == null) {
-                        daemonPorts.map { it.key to it.value }
+                    // All units are served by one multi-unit daemon: one forced wave recompiles
+                    // every module (the daemon's own wave logic decides the minimal set).
+                    val target = if (requested == null) {
+                        daemonPorts.values.distinct().singleOrNull()
+                            ?: return@McpTool McpToolResult("No hot compiler daemon is running", isError = true)
                     } else {
-                        val controlPort = daemonPorts[requested]
-                        if (controlPort == null) {
-                            return@McpTool McpToolResult(
+                        daemonPorts[requested]
+                            ?: return@McpTool McpToolResult(
                                 "No hot module '$requested' (hot modules: ${daemonPorts.keys.joinToString()})",
                                 isError = true,
                             )
-                        }
-                        listOf(requested to controlPort)
                     }
-                    val parts = targets.mapNotNull { target ->
-                        HotDaemonClient.compile(target.second)?.let { "\"${target.first}\":$it" }
-                    }
+                    val result = HotDaemonClient.compile(target)
+                    val parts = if (result != null) listOf(result) else emptyList()
                     if (parts.isEmpty()) {
-                        McpToolResult("Hot daemon(s) not reachable", isError = true)
+                        McpToolResult("Hot compiler daemon not reachable", isError = true)
                     } else {
-                        McpToolResult("{${parts.joinToString(",")}}")
+                        McpToolResult(parts.single())
                     }
                 },
             ),
