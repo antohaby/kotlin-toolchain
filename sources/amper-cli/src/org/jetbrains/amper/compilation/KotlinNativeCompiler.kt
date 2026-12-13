@@ -27,6 +27,7 @@ import org.jetbrains.amper.telemetry.use
 import org.jetbrains.amper.util.ShellQuoting
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
+import kotlin.io.path.absolute
 import kotlin.io.path.div
 import kotlin.io.path.pathString
 
@@ -39,7 +40,10 @@ class KotlinNativeCompiler(
     }
 
     private val compilerWorkingDir: Path
-        get() = konanDistribution.homeDir
+        get() = kotlin.io.path.Path("").absolute() // inherit the CLI's working directory: relative paths in
+                                                   // compiler and plugin options (e.g. the KoDeR plugin's
+                                                   // output-dir) then resolve the same way as in JVM
+                                                   // compilations — against the project root
 
     context(problemReporter: ProblemReporter)
     suspend fun compile(

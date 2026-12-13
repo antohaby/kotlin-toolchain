@@ -15,11 +15,24 @@ import org.jetbrains.amper.stdlib.url.CustomizableUrl
 import org.jetbrains.amper.system.info.Arch
 import org.jetbrains.amper.system.info.OsFamily
 import org.jetbrains.amper.system.info.SystemInfo
+import java.nio.file.Files
+import kotlin.io.path.Path
 
 private val MAVEN_CENTRAL_REPOSITORY_URL = MavenCentralDefaultConfiguration.url
 val KOTLIN_BOOTSTRAP_REPOSITORY_URL = CustomizableUrl(
     "https://packages.jetbrains.team/maven/p/kt/bootstrap", "KOTLIN_TOOLCHAIN_KT_BOOTSTRAP_REPOSITORY_URL").url
 private const val KOTLIN_GROUP_ID = "org.jetbrains.kotlin"
+
+/**
+ * When set, this environment variable must point at an already-extracted Kotlin/Native
+ * distribution home (with `bin/konanc` inside). It is then used as-is for every native
+ * compilation, and no distribution is downloaded or extracted.
+ *
+ * This is the escape hatch for working against a locally built compiler distribution
+ * (e.g. a snapshot `kotlin-native/dist` that is rebuilt in place): the downloaded
+ * copy in the user cache would go stale whenever the local one is rebuilt.
+ */
+private const val KOTLIN_NATIVE_DIST_OVERRIDE = "KOTLIN_NATIVE_DIST"
 
 /**
  * Downloads and extracts current system specific kotlin native.
@@ -31,6 +44,7 @@ suspend fun Downloader.downloadAndExtractKotlinNative(
     userCacheRoot: AmperUserCacheRoot,
     systemInfo: SystemInfo = SystemInfo.CurrentHost,
 ): KonanDistribution? {
+    locallyOverriddenDistribution(version)?.let { return it }
     val classifier = kotlinNativeClassifierFor(systemInfo) ?: return null
     val packaging = kotlinNativePackagingExtensionFor(systemInfo)
 
@@ -54,6 +68,19 @@ suspend fun Downloader.downloadAndExtractKotlinNative(
         homeDir = nativeDistHome,
         kotlinVersion = version,
     )
+}
+
+/**
+ * The [KOTLIN_NATIVE_DIST_OVERRIDE] distribution, or null if the variable is not set.
+ */
+private fun locallyOverriddenDistribution(version: String): KonanDistribution? {
+    val override = System.getenv(KOTLIN_NATIVE_DIST_OVERRIDE)?.takeIf { it.isNotBlank() } ?: return null
+    val distDir = Path(override)
+    check(Files.exists(distDir.resolve("bin/konanc"))) {
+        "$KOTLIN_NATIVE_DIST_OVERRIDE is set to '$override', which does not look like a Kotlin/Native " +
+                "distribution (no 'bin/konanc' inside)."
+    }
+    return KonanDistribution(homeDir = distDir, kotlinVersion = version)
 }
 
 private fun kotlinNativePackagingExtensionFor(systemInfo: SystemInfo): String = when (systemInfo.family) {
