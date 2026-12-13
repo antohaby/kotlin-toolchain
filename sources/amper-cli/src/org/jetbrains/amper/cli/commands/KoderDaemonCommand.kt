@@ -1,5 +1,5 @@
 /*
- * Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license that can be found in the LICENSE.txt file.
+ * Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
  */
 
 package org.jetbrains.amper.cli.commands
@@ -11,15 +11,19 @@ import org.jetbrains.amper.cli.options.moduleOption
 import org.jetbrains.amper.cli.context.ProjectCliContext
 import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.koder.HotDaemonClient
+import org.jetbrains.amper.koder.KoderNativeDaemonManager
 import java.nio.file.Files
 import kotlin.io.path.readText
 
 /**
- * Reports on and stops the hot compiler daemon (`kotlin run --koder` leaves it alive on
- * purpose — that is what keeps the compiler session hot between invocations).
+ * Reports on and stops the resident hot compiler daemons (`kotlin run --koder` leaves them alive
+ * on purpose — that is what keeps the compiler session hot between invocations):
  *
- *   kotlin koder-daemon status       — the daemon's last wave, per compilation unit
- *   kotlin koder-daemon stop         — stop the daemon
+ *  - the multi-unit JVM hot compiler daemon (`koder-hot/multi`, control API),
+ *  - the native hot dump daemons, one per hot module (`koder-native/daemons/<module>`).
+ *
+ *   kotlin koder-daemon status       — every daemon and its last state
+ *   kotlin koder-daemon stop         — stop them all
  */
 internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemon") {
 
@@ -37,34 +41,26 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
     override fun helpEpilog(context: Context): String = """
         **Examples:**
         ```
-        # show the daemon and every unit's last hot compile
+        # show every daemon and each unit's last hot compile
         kotlin koder-daemon status
 
-        # stop the daemon
+        # stop the daemons (JVM multi-unit daemon + native hot dump daemons)
         kotlin koder-daemon stop
         ```
     """.trimIndent()
 
     override suspend fun run(cliContext: ProjectCliContext) {
-        val poolRoot = cliContext.buildOutputRoot.path.resolve("koder-hot")
-        if (!Files.isDirectory(poolRoot)) {
+        val jvmDirs = jvmDaemonDirs(cliContext)
+        val nativeDirs = nativeDaemonDirs(cliContext)
+        if (jvmDirs.isEmpty() && nativeDirs.isEmpty()) {
             if (action == Action.status) {
                 println("No hot compiler daemons (none were started with `kotlin run --koder`).")
                 return
             }
             userReadableError("No hot compiler daemons to stop.")
         }
-        val daemonDirs = Files.list(poolRoot).use { it.filter { Files.isDirectory(it) }.toList() }
-            .filter { module == null || it.fileName.toString() == module }
-        if (daemonDirs.isEmpty()) {
-            if (action == Action.status) {
-                println("No hot compiler daemon for module '$module'.")
-                return
-            }
-            userReadableError("No hot compiler daemon for module '$module'.")
-        }
 
-        for (dir in daemonDirs) {
+        for (dir in jvmDirs) {
             val controlFile = dir.resolve("control.json")
             val port = if (Files.exists(controlFile)) {
                 Regex(""""port":\s*(\d+)""").find(controlFile.readText())?.groupValues?.get(1)?.toIntOrNull()
@@ -92,5 +88,34 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
                 }
             }
         }
+
+        for (dir in nativeDirs) {
+            val moduleName = dir.fileName.toString()
+            when (action) {
+                Action.status -> println("$moduleName: ${KoderNativeDaemonManager.daemonDirStatus(dir)}")
+                Action.stop -> {
+                    val stopped = KoderNativeDaemonManager.stopDaemonDir(dir)
+                    println(
+                        if (stopped) "$moduleName: hot dump daemon stopped"
+                        else "$moduleName: hot dump daemon was not running",
+                    )
+                }
+            }
+        }
+    }
+
+    /** The multi-unit JVM daemon state directories under `koder-hot/`. */
+    private fun jvmDaemonDirs(cliContext: ProjectCliContext): List<java.nio.file.Path> {
+        val poolRoot = cliContext.buildOutputRoot.path.resolve("koder-hot")
+        if (!Files.isDirectory(poolRoot)) return emptyList()
+        return Files.list(poolRoot).use { it.filter { dir -> Files.isDirectory(dir) }.toList() }
+            .filter { dir -> module == null || dir.fileName.toString() == module }
+    }
+
+    /** The native hot dump daemon state directories under `koder-native/daemons/`. */
+    private fun nativeDaemonDirs(cliContext: ProjectCliContext): List<java.nio.file.Path> {
+        val stateDir = cliContext.buildOutputRoot.path.resolve("koder-native")
+        return KoderNativeDaemonManager.daemonDirs(stateDir)
+            .filter { dir -> module == null || dir.fileName.toString() == module }
     }
 }

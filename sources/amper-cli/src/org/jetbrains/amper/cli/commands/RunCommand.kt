@@ -43,6 +43,7 @@ import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.cli.withBackend
 import org.jetbrains.amper.cli.withBackendWithoutWidget
 import org.jetbrains.amper.cli.koder.KoderHotRun
+import org.jetbrains.amper.cli.koder.KoderNativeHotRun
 import org.jetbrains.amper.compose.reload.HotReloadDelegate
 import org.jetbrains.amper.compose.reload.HotReloadLoop
 import org.jetbrains.amper.events.sink.GlobalEventSink
@@ -50,6 +51,7 @@ import org.jetbrains.amper.frontend.AmperModule
 import org.jetbrains.amper.frontend.Model
 import org.jetbrains.amper.frontend.Platform
 import org.jetbrains.amper.frontend.isDescendantOf
+import kotlin.io.path.Path
 import org.jetbrains.amper.frontend.schema.ProductType
 import org.jetbrains.amper.fus.schema.ComposeHotReloadCliOptionSource
 import org.jetbrains.amper.fus.schema.FusEvents
@@ -232,18 +234,31 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
         val target = model.selectRunTarget()
 
         if (koder) {
-            if (target.platform != Platform.JVM) {
-                userReadableError("KoDeR mode only supports the JVM platform, but the run target is '${target.platform.pretty}'")
-            }
-            coroutineScope {
-                KoderHotRun.run(
-                    cliContext = cliContext,
-                    model = model,
-                    module = target.module,
-                    consolePort = koderConsolePort ?: KoderHotRun.DEFAULT_CONSOLE_PORT,
-                    userJvmArgs = jvmArgs,
-                    workingDir = workingDir,
-                    programArgs = programArguments,
+            when {
+                target.platform == Platform.JVM -> coroutineScope {
+                    KoderHotRun.run(
+                        cliContext = cliContext,
+                        model = model,
+                        module = target.module,
+                        consolePort = koderConsolePort ?: KoderHotRun.DEFAULT_CONSOLE_PORT,
+                        userJvmArgs = jvmArgs,
+                        workingDir = workingDir,
+                        programArgs = programArguments,
+                    )
+                }
+
+                target.platform.isLeaf && target.platform.isDescendantOf(Platform.NATIVE) -> coroutineScope {
+                    KoderNativeHotRun.run(
+                        cliContext = cliContext,
+                        model = model,
+                        module = target.module,
+                        platform = target.platform,
+                        workingDir = workingDir,
+                    )
+                }
+
+                else -> userReadableError(
+                    "KoDeR mode supports the JVM and native leaf platforms, but the run target is '${target.platform.pretty}'",
                 )
             }
             return
