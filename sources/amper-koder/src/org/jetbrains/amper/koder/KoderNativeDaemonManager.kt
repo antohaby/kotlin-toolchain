@@ -8,121 +8,107 @@ import org.jetbrains.amper.processes.ProcessLeak
 import org.jetbrains.amper.processes.startLongLivedProcess
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.absolutePathString
 import kotlin.io.path.exists
-import kotlin.io.path.name
+import kotlin.io.path.absolutePathString
 import kotlin.io.path.readText
 import kotlin.time.Duration
 
 /**
- * Manages the resident hotdump daemons of a koder-native run: ONE long-lived konanc process per
- * hot module, kept alive across CLI invocations so the warm compiler session (klib metadata
- * caches, plugin loading, JIT) is paid for once and reused for every later `run` and edit.
+ * Manages the ONE resident hot compiler daemon of a koder-native run — the klib twin of
+ * [HotDaemonManager]: a single long-lived hotproject process (all klibs loaded once per
+ * library tier, one watch loop, waves in topological order), kept alive across CLI
+ * invocations so the library sessions and the JIT stay warm.
  *
- * Mirrors [HotDaemonManager]'s lifetime rules, adapted to the file-based hotdump protocol
- * (no control API in v1): liveness is established by the OS process handle, not by trusting
- * PID files; a stale daemon (different sources/klibs/plugins) is stopped and restarted; the
- * initial dump is awaited by watching the KIR artifact's mtime and the daemon log.
+ * Lifetime rules mirror the JVM daemon: liveness is established by the OS process handle,
+ * not by trusting PID files; a stale daemon (different units/klibs/plugins) is stopped and
+ * restarted; the cold wave is awaited via the daemon's status document (fresh per
+ * generation — the status file is deleted at spawn, so no previous generation's state can
+ * be mistaken for this one's).
  */
 object KoderNativeDaemonManager {
 
     data class DaemonHandle(
-        /** True if an already-running daemon was reused (its compiler session stayed hot). */
+        /** True if an already-running daemon was reused (its sessions stayed warm). */
         val reused: Boolean,
     )
 
-    fun ensureDaemon(plan: KoderNativeRunPlan, module: KoderNativeModulePlan, hotdumpJar: Path): DaemonHandle {
-        Files.createDirectories(module.daemonDir)
-        val fingerprint = module.daemonFingerprint(hotdumpJar, plan.konanDist)
-        if (daemonIsAlive(module) && module.fingerprintFile.readText() == fingerprint) {
+    fun ensureDaemon(plan: KoderNativeRunPlan, hotprojectJar: Path): DaemonHandle {
+        Files.createDirectories(plan.stateDir)
+        val fingerprint = plan.daemonFingerprint(hotprojectJar)
+        if (daemonIsAlive(plan) && plan.fingerprintFile.exists() && plan.fingerprintFile.readText() == fingerprint) {
             return DaemonHandle(reused = true)
         }
-        stopDaemon(module) // stale or dead: make room for a fresh one
-        module.fingerprintFile.toFile().writeText(fingerprint)
-
-        spawn(plan, module)
+        stopDaemon(plan) // stale or dead: make room for a fresh one
+        plan.writeDescriptor()
+        plan.fingerprintFile.toFile().writeText(fingerprint)
+        spawn(plan, hotprojectJar)
         return DaemonHandle(reused = false)
     }
 
     /**
-     * Waits until the module's KIR artifact is newer than [sinceMillis] (a fresh dump landed)
-     * or the daemon log reports a failed initial compile. Returns the log line or null on timeout.
+     * Waits until the daemon's status document reports a finished cold wave. Returns the
+     * document, or null on timeout.
      */
-    fun awaitInitialDump(module: KoderNativeModulePlan, sinceMillis: Long, timeout: Duration): String? {
+    fun awaitFirstWave(plan: KoderNativeRunPlan, timeout: Duration): String? {
         val deadline = System.nanoTime() + timeout.inWholeNanoseconds
         while (System.nanoTime() < deadline) {
-            if (Files.exists(module.kirArtifact) && module.kirArtifact.toFile().lastModified() >= sinceMillis) {
-                return "[hotdump] ${module.kirArtifact.name} fresh"
+            val status = readStatus(plan)
+            if (status != null && (""""state":"GREEN"""" in status || """"state":"RED"""" in status)) {
+                return status
             }
-            if (Files.exists(module.daemonLogFile)) {
-                val failed = module.daemonLogFile.toFile().readLines().lastOrNull { it.contains("no dump produced") }
-                if (failed != null) return failed
+            if (!Files.exists(plan.daemonLogFile)) {
+                error("Hot compiler daemon produced no log; see ${plan.daemonLogFile.absolutePathString()}")
             }
             Thread.sleep(200)
         }
         return null
     }
 
-    fun stopDaemon(module: KoderNativeModulePlan): Boolean = stopDaemonDir(module.daemonDir)
+    fun stopDaemon(plan: KoderNativeRunPlan): Boolean = stopDaemon(plan.stateDir)
 
-    /**
-     * Stops the daemon whose state lives in [daemonDir] (a `koder-native/daemons/<module>`
-     * directory with a `daemon.pid`). Returns true if a live daemon was stopped.
-     */
-    fun stopDaemonDir(daemonDir: Path): Boolean {
-        val pid = readPid(daemonDir.resolve("daemon.pid")) ?: return false
+    /** Stops the daemon whose state lives in [stateDir]; true if a live daemon was stopped. */
+    fun stopDaemon(stateDir: Path): Boolean {
+        val pidFile = stateDir.resolve("daemon.pid")
+        val pid = readPid(pidFile) ?: return false
         val stopped = ProcessHandle.of(pid).map { handle -> handle.destroy() }.orElse(false)
-        Files.deleteIfExists(daemonDir.resolve("daemon.pid"))
+        Files.deleteIfExists(pidFile)
         return stopped
     }
 
-    fun daemonStatus(module: KoderNativeModulePlan): String {
-        val alive = daemonIsAlive(module)
-        val fingerprintMatches = Files.exists(module.fingerprintFile)
-        return if (alive) {
-            "daemon alive (pid ${readPid(module.pidFile)})" + if (fingerprintMatches) "" else ", STALE fingerprint"
-        } else {
-            "daemon NOT running (stale state in ${module.daemonDir.absolutePathString()})"
+    fun daemonStatus(plan: KoderNativeRunPlan): String = daemonStatus(plan.stateDir)
+
+    /** One-line status of the daemon whose state lives in [stateDir]. */
+    fun daemonStatus(stateDir: Path): String {
+        val pidFile = stateDir.resolve("daemon.pid")
+        val statusFile = stateDir.resolve("status.json")
+        val alive = readPid(pidFile)?.let { pid -> ProcessHandle.of(pid).isPresent } ?: false
+        val status = if (statusFile.exists()) statusFile.readText() else null
+        return when {
+            alive -> "daemon alive" + (status?.let { ", $it" } ?: "")
+            else -> "daemon NOT running (stale state in $stateDir)"
         }
     }
 
-    /** All daemon state directories under the run's state dir (for `koder-daemon status/stop`). */
-    fun daemonDirs(stateDir: Path): List<Path> {
-        val daemons = stateDir.resolve("daemons")
-        if (!Files.isDirectory(daemons)) return emptyList()
-        return Files.list(daemons).use { it.filter { dir -> Files.isDirectory(dir) }.toList().sortedBy { it.name } }
-    }
-
-    /** One-line status of the daemon whose state lives in [daemonDir], for `koder-daemon status`. */
-    fun daemonDirStatus(daemonDir: Path): String {
-        val pid = readPid(daemonDir.resolve("daemon.pid"))
-        return if (pid != null && ProcessHandle.of(pid).isPresent) {
-            "daemon alive (pid $pid)"
-        } else {
-            "daemon NOT running (stale state in ${daemonDir.absolutePathString()})"
-        }
-    }
-
-    private fun daemonIsAlive(module: KoderNativeModulePlan): Boolean {
-        val pid = readPid(module.pidFile) ?: return false
+    private fun daemonIsAlive(plan: KoderNativeRunPlan): Boolean {
+        val pid = readPid(plan.pidFile) ?: return false
         return ProcessHandle.of(pid).isPresent
     }
 
-    @OptIn(ProcessLeak::class) // the daemons deliberately outlive CLI invocations — that is the point of hot sessions
-    private fun spawn(plan: KoderNativeRunPlan, module: KoderNativeModulePlan) {
-        Files.createDirectories(module.daemonDir)
-        // the log accumulates across daemon generations (Redirect.appendTo), but the
-        // initial-dump wait must only see THIS generation's failures — start it empty
-        Files.deleteIfExists(module.daemonLogFile)
+    private fun readStatus(plan: KoderNativeRunPlan): String? =
+        if (plan.statusFile.exists()) plan.statusFile.readText() else null
+
+    @OptIn(ProcessLeak::class) // the daemon deliberately outlives CLI invocations — that is the point of hot sessions
+    private fun spawn(plan: KoderNativeRunPlan, hotprojectJar: Path) {
+        Files.createDirectories(plan.stateDir)
+        // the status document and the log start empty per generation: the cold-wave wait and
+        // the daemon's own state must never observe a previous generation's output
+        Files.deleteIfExists(plan.statusFile)
+        Files.deleteIfExists(plan.daemonLogFile)
         val process = startLongLivedProcess(
-            command = plan.daemonCommand(module),
-            outputFileRedirect = module.daemonLogFile,
-            configureEnvironment = {
-                // KODER_DUMP_ABORT skips the ~20s native backend nobody uses in the hot loop
-                put("KODER_DUMP_ABORT", "1")
-            },
+            command = plan.daemonCommand(hotprojectJar),
+            outputFileRedirect = plan.daemonLogFile,
         )
-        module.pidFile.toFile().writeText(process.pid.toString())
+        plan.pidFile.toFile().writeText(process.pid.toString())
     }
 
     private fun readPid(pidFile: Path): Long? {

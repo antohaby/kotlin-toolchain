@@ -51,8 +51,8 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
 
     override suspend fun run(cliContext: ProjectCliContext) {
         val jvmDirs = jvmDaemonDirs(cliContext)
-        val nativeDirs = nativeDaemonDirs(cliContext)
-        if (jvmDirs.isEmpty() && nativeDirs.isEmpty()) {
+        val nativeDir = nativeDaemonDir(cliContext)
+        if (jvmDirs.isEmpty() && !java.nio.file.Files.isDirectory(nativeDir)) {
             if (action == Action.status) {
                 println("No hot compiler daemons (none were started with `kotlin run --koder`).")
                 return
@@ -89,15 +89,14 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
             }
         }
 
-        for (dir in nativeDirs) {
-            val moduleName = dir.fileName.toString()
+        if (java.nio.file.Files.isDirectory(nativeDir)) {
             when (action) {
-                Action.status -> println("$moduleName: ${KoderNativeDaemonManager.daemonDirStatus(dir)}")
+                Action.status -> println("native: ${KoderNativeDaemonManager.daemonStatus(nativeDir)}")
                 Action.stop -> {
-                    val stopped = KoderNativeDaemonManager.stopDaemonDir(dir)
+                    val stopped = KoderNativeDaemonManager.stopDaemon(nativeDir)
                     println(
-                        if (stopped) "$moduleName: hot dump daemon stopped"
-                        else "$moduleName: hot dump daemon was not running",
+                        if (stopped) "native: hot compiler daemon stopped"
+                        else "native: hot compiler daemon was not running",
                     )
                 }
             }
@@ -112,10 +111,7 @@ internal class KoderDaemonCommand : AmperProjectAwareCommand(name = "koder-daemo
             .filter { dir -> module == null || dir.fileName.toString() == module }
     }
 
-    /** The native hot dump daemon state directories under `koder-native/daemons/`. */
-    private fun nativeDaemonDirs(cliContext: ProjectCliContext): List<java.nio.file.Path> {
-        val stateDir = cliContext.buildOutputRoot.path.resolve("koder-native")
-        return KoderNativeDaemonManager.daemonDirs(stateDir)
-            .filter { dir -> module == null || dir.fileName.toString() == module }
-    }
+    /** The single native hot compiler daemon's state directory (`koder-native/`). */
+    private fun nativeDaemonDir(cliContext: ProjectCliContext): java.nio.file.Path =
+        cliContext.buildOutputRoot.path.resolve("koder-native")
 }

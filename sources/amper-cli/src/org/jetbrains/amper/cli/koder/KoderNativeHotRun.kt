@@ -63,13 +63,13 @@ internal object KoderNativeHotRun {
     const val KODER_COMPILER_PLUGIN_ID = "koder"
     private const val COMPOSE_COMPILER_PLUGIN_ID = "androidx.compose.compiler.plugins.kotlin"
     private const val PROGRESS_STUB_PLUGIN_ID = "koder.compose.progressstub"
-    private val INITIAL_DUMP_TIMEOUT = 2.minutes
+    private val COLD_WAVE_TIMEOUT = 5.minutes
     private const val VM_ENTRY = "koder.native.main"
 
     internal data class FlowArtifacts(
         val koderNativeRepo: Path,
         val konanDist: Path,
-        val hotdumpJar: Path,
+        val hotprojectJar: Path,
         val javaExecutable: Path,
     )
 
@@ -85,7 +85,7 @@ internal object KoderNativeHotRun {
         }
         val artifacts = resolveArtifacts(cliContext)
         val plan = buildPlan(cliContext, model, module, platform, artifacts)
-        ensureDaemons(plan, artifacts)
+        ensureDaemon(plan, artifacts)
         val glue = generateGlue(plan)
         ensureBinary(plan, glue, artifacts, cliContext)
 
@@ -131,33 +131,33 @@ internal object KoderNativeHotRun {
         check(Files.exists(konanDist.resolve("bin/konanc"))) {
             "KOTLIN_NATIVE_DIST=$konanDist does not look like a Kotlin/Native dist (no bin/konanc inside)"
         }
-        ensureHotdumpFresh(cliContext, koderNativeRepo, konanDist)
+        ensureHotprojectFresh(cliContext, koderNativeRepo, konanDist)
         ensureKoderApiPublished(cliContext, koderNativeRepo)
         return FlowArtifacts(
             koderNativeRepo = koderNativeRepo,
             konanDist = konanDist,
-            hotdumpJar = koderNativeRepo.resolve("tools/hotdump/hotdump.jar"),
+            hotprojectJar = koderNativeRepo.resolve("tools/hotproject/hotproject.jar"),
             javaExecutable = getDefaultJdkInCommand(cliContext).javaExecutable,
         )
     }
 
-    private suspend fun ensureHotdumpFresh(cliContext: ProjectCliContext, koderNativeRepo: Path, konanDist: Path) {
-        val jar = koderNativeRepo.resolve("tools/hotdump/hotdump.jar")
-        val newestSource = koderNativeRepo.resolve("tools/hotdump/src").toFile()
+    private suspend fun ensureHotprojectFresh(cliContext: ProjectCliContext, koderNativeRepo: Path, konanDist: Path) {
+        val jar = koderNativeRepo.resolve("tools/hotproject/hotproject.jar")
+        val newestSource = koderNativeRepo.resolve("tools/hotproject/src").toFile()
             .walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: 0L
         if (Files.exists(jar) && jar.toFile().lastModified() >= newestSource) return
-        logger.info("Building the hotdump daemon in ${koderNativeRepo.absolutePathString()}")
+        logger.info("Building the hot compiler daemon in ${koderNativeRepo.absolutePathString()}")
         val result = cliContext.processRunner.runProcess(
             workingDir = koderNativeRepo,
             command = listOf(
                 "sh",
-                koderNativeRepo.resolve("tools/hotdump/build.sh").absolutePathString(),
+                koderNativeRepo.resolve("tools/hotproject/build.sh").absolutePathString(),
             ),
             configureEnvironment = { put("KONAN_HOME", konanDist.absolutePathString()) },
             outputMode = ProcessOutputMode.Inherit,
         )
         if (result.exitCode.value != 0 || !Files.exists(jar)) {
-            userReadableError("Could not build the hotdump daemon (exit ${result.exitCode.value}) — see the output above.")
+            userReadableError("Could not build the hot compiler daemon (exit ${result.exitCode.value}) — see the output above.")
         }
     }
 
@@ -233,6 +233,7 @@ internal object KoderNativeHotRun {
 
         val anyComposes = hot.any { m -> isCompose(m) }
         val stateDir = cliContext.buildOutputRoot.path.resolve("koder-native")
+        val hotModuleKlibs = hot.mapNotNull { m -> klibByModule[m]?.compiledKlib }.toSet()
 
         val modulePlans = hot.map { m ->
             val result = klibByModule[m]
@@ -249,7 +250,7 @@ internal object KoderNativeHotRun {
             KoderNativeModulePlan(
                 moduleName = m.userReadableName,
                 sourceRoots = sourceRoots(m),
-                klibs = result.dependencyKlibs,
+                klibs = result.dependencyKlibs.filter { klib -> klib !in hotModuleKlibs },
                 pluginClasspath = buildList {
                     if (isCompose(m)) {
                         val compose = composePluginJar
@@ -269,7 +270,13 @@ internal object KoderNativeHotRun {
                     add(koderPluginJar)
                 },
                 kirArtifact = kirDir.resolve("$sanitizedModuleName.kir"),
-                daemonDir = stateDir.resolve("daemons/${m.userReadableName}"),
+                klib = result.compiledKlib
+                    ?: userReadableError("No klib compiled for '${m.userReadableName}'"),
+                dependsOnModules = hot.mapNotNull { hotModule ->
+                    // a direct hot dependency: a hot module's klib this unit compiled against
+                    val klib = klibByModule[hotModule]?.compiledKlib
+                    if (klib != null && klib in result.dependencyKlibs) hotModule.userReadableName else null
+                }.distinct(),
             )
         }
 
@@ -285,8 +292,10 @@ internal object KoderNativeHotRun {
 
         val appResult = klibByModule[module]
             ?: userReadableError("No native compilation result for '${module.userReadableName}'")
-        val moduleKlibs = klibByModule.values.mapNotNull { result -> result.compiledKlib }.toSet()
-        val binaryKlibs = appResult.dependencyKlibs.filter { klib -> klib !in moduleKlibs }
+        // the binary compiles every STATIC module's sources into itself alongside the VM and
+        // the glue, so no module klib of the closure (hot or static) may be linked too
+        val closureModuleKlibs = closure.mapNotNull { pair -> klibByModule[pair.first]?.compiledKlib }.toSet()
+        val binaryKlibs = appResult.dependencyKlibs.filter { klib -> klib !in closureModuleKlibs }
         val composeRuntimeKlib = binaryKlibs.firstOrNull { klib -> klib.name.startsWith("runtime-linuxx64") }
 
         KoderNativeRunPlan(
@@ -299,7 +308,7 @@ internal object KoderNativeHotRun {
             composeStubJar = if (anyComposes) progressStubJar else null,
             koderNativeRepo = artifacts.koderNativeRepo,
             konanDist = artifacts.konanDist,
-            hotdump = artifacts.koderNativeRepo.resolve("tools/hotdump/hotdump"),
+            targetName = konanTargetName(platform),
             stateDir = stateDir,
         )
     }
@@ -330,6 +339,11 @@ internal object KoderNativeHotRun {
         return order
     }
 
+    private fun konanTargetName(platform: Platform): String = when (platform) {
+        Platform.LINUX_X64 -> "linux_x64"
+        else -> userReadableError("KoDeR native mode supports linuxX64 for now, but the target is '${platform.pretty}'")
+    }
+
     private fun moduleDoesNotApplyPluginMessage(module: AmperModule): String =
         "Module '${module.userReadableName}' does not apply the '$KODER_COMPILER_PLUGIN_ID' compiler " +
                 "plugin, so it produces no KIR artifact and cannot run under KoDeR.\n\n" +
@@ -343,40 +357,40 @@ internal object KoderNativeHotRun {
 
     // ---------------------------------------------------------------- session
 
-    private fun ensureDaemons(plan: KoderNativeRunPlan, artifacts: FlowArtifacts) {
-        val spawnedAt = HashMap<String, Long>()
-        for (module in plan.modules) {
-            val since = System.currentTimeMillis()
-            val handle = KoderNativeDaemonManager.ensureDaemon(plan, module, artifacts.hotdumpJar)
-            if (handle.reused) {
-                logger.info("Reusing the hot dump daemon for '${module.moduleName}' (session stays warm)")
-            } else {
-                spawnedAt[module.moduleName] = since
-                logger.info("Started the hot dump daemon for '${module.moduleName}'")
-            }
-        }
-        for (module in plan.modules) {
-            val since = spawnedAt[module.moduleName] ?: continue // reused: its dump is already current
-            val outcome = KoderNativeDaemonManager.awaitInitialDump(
-                module,
-                sinceMillis = since,
-                timeout = INITIAL_DUMP_TIMEOUT,
+    private fun ensureDaemon(plan: KoderNativeRunPlan, artifacts: FlowArtifacts) {
+        val handle = KoderNativeDaemonManager.ensureDaemon(plan, artifacts.hotprojectJar)
+        if (handle.reused) {
+            logger.info(
+                "Reusing the hot compiler daemon (${plan.modules.size} unit(s): " +
+                        "${plan.modules.joinToString { it.moduleName }}; sessions stay warm)",
             )
-            if (outcome == null) {
-                userReadableError(
-                    "The hot dump daemon for '${module.moduleName}' did not produce its initial KIR dump " +
-                            "in ${INITIAL_DUMP_TIMEOUT.inWholeMinutes} minutes; " +
-                            "see ${module.daemonLogFile.absolutePathString()}",
-                )
-            }
-            if (outcome.contains("no dump produced")) {
-                userReadableError(
-                    "Module '${module.moduleName}' does not compile:\n" +
-                            module.daemonLogFile.toFile().readLines().takeLast(40).joinToString("\n"),
-                )
-            }
+            return
+        }
+        logger.info("Started the hot compiler daemon (${plan.modules.size} unit(s): ${plan.modules.joinToString { it.moduleName }})")
+        val cold = KoderNativeDaemonManager.awaitFirstWave(plan, timeout = COLD_WAVE_TIMEOUT)
+            ?: userReadableError(
+                "The hot compiler daemon did not finish its cold wave in ${COLD_WAVE_TIMEOUT.inWholeMinutes} " +
+                        "minutes; see ${plan.daemonLogFile.absolutePathString()}",
+            )
+        if (""""state":"RED"""" in cold) {
+            userReadableError("The project does not compile:\n" + renderUnitErrors(cold))
         }
     }
+
+    /** Human-readable RED-unit diagnostics out of the daemon's status document. */
+    private fun renderUnitErrors(status: String): String =
+        Regex(""""name":"([^"]*)","state":"RED","ms":\d+,"errors":"((?:[^"\\]|\\.)*)"""")
+            .findAll(status)
+            .joinToString("\n") { match ->
+                val name = match.groupValues[1]
+                val errors = match.groupValues[2]
+                    .replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+                "$name: $errors"
+            }
+            .ifEmpty { "see the daemon log for details" }
+
+    private fun binaryKlibsOf(plan: KoderNativeRunPlan, cliContext: ProjectCliContext): List<String> =
+        plan.binaryKlibs.map { it.name }
 
     private fun generateGlue(plan: KoderNativeRunPlan): KoderGlueGenerator.Result {
         val userModules = plan.modules.map { module -> module.moduleName }.toSet()
@@ -413,6 +427,7 @@ internal object KoderNativeHotRun {
         Files.deleteIfExists(plan.binaryPath)
         logger.info("Linking the koder-native VM binary (glue shape changed)...")
 
+        logger.info("Binary klibs: {}", binaryKlibsOf(plan, cliContext))
         val args = buildList {
             add("konanc")
             vmSources.forEach { path -> add(path.absolutePathString()) }
