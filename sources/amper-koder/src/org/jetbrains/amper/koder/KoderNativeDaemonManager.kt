@@ -111,6 +111,9 @@ object KoderNativeDaemonManager {
     @OptIn(ProcessLeak::class) // the daemons deliberately outlive CLI invocations — that is the point of hot sessions
     private fun spawn(plan: KoderNativeRunPlan, module: KoderNativeModulePlan) {
         Files.createDirectories(module.daemonDir)
+        // the log accumulates across daemon generations (Redirect.appendTo), but the
+        // initial-dump wait must only see THIS generation's failures — start it empty
+        Files.deleteIfExists(module.daemonLogFile)
         val process = startLongLivedProcess(
             command = plan.daemonCommand(module),
             outputFileRedirect = module.daemonLogFile,
