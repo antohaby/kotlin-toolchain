@@ -385,6 +385,135 @@ object KodeeGlueGenerator {
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.Modifier",
                     2 to "androidx.compose.ui.text.TextStyle.Companion.Default",
+                    3 to "null",
+                    4 to "androidx.compose.ui.text.style.TextOverflow.Companion.Clip",
+                    5 to "true",
+                    6 to "kotlin.Int.Companion.MAX_VALUE",
+                    7 to "1",
+                    8 to "null",
+                    9 to "null",
+                )),
+        // ---- defaulted PLAIN functions: konanc dumps elided args as (nop)=KMissing slots; the
+        // glue must fill the source-level default or the wrapper declines. Receiver-dependent
+        // defaults reference the receiver slot (b + 0) directly.
+        "androidx.compose.foundation.layout::fillMaxSize(kotlin.Float)" to
+                BuiltinDefaults(defaults = mapOf(0 to "1.0f")),
+        "androidx.compose.foundation.layout::fillMaxWidth(kotlin.Float)" to
+                BuiltinDefaults(defaults = mapOf(0 to "1.0f")),
+        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Brush,androidx.compose.ui.graphics.Shape,kotlin.Float)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.graphics.RectangleShape",
+                    2 to "1.0f",
+                )),
+        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Color,androidx.compose.ui.graphics.Shape)" to
+                BuiltinDefaults(defaults = mapOf(1 to "androidx.compose.ui.graphics.RectangleShape")),
+        "androidx.compose.ui.graphics::Color(kotlin.Float,kotlin.Float,kotlin.Float,kotlin.Float,androidx.compose.ui.graphics.colorspace.ColorSpace)" to
+                BuiltinDefaults(defaults = mapOf(
+                    4 to "androidx.compose.ui.graphics.colorspace.ColorSpaces.Srgb",
+                )),
+        "androidx.compose.ui.graphics.Color::copy(kotlin.Float,kotlin.Float,kotlin.Float,kotlin.Float)" to
+                BuiltinDefaults(defaults = mapOf(
+                    0 to "(f.slots[b + 0] as androidx.compose.ui.graphics.Color).red",
+                    1 to "(f.slots[b + 0] as androidx.compose.ui.graphics.Color).green",
+                    2 to "(f.slots[b + 0] as androidx.compose.ui.graphics.Color).blue",
+                    3 to "(f.slots[b + 0] as androidx.compose.ui.graphics.Color).alpha",
+                )),
+        "androidx.compose.ui.graphics.Brush.Companion::linearGradient(kotlin.collections.List<androidx.compose.ui.graphics.Color>,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Offset,androidx.compose.ui.graphics.TileMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "androidx.compose.ui.geometry.Offset.Companion.Infinite",
+                    3 to "androidx.compose.ui.graphics.TileMode.Companion.Clamp",
+                )),
+        "androidx.compose.ui.graphics.Brush.Companion::radialGradient(kotlin.collections.List<androidx.compose.ui.graphics.Color>,androidx.compose.ui.geometry.Offset,kotlin.Float,androidx.compose.ui.graphics.TileMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "kotlin.Float.Companion.POSITIVE_INFINITY",
+                    3 to "androidx.compose.ui.graphics.TileMode.Companion.Clamp",
+                )),
+        "androidx.compose.ui.graphics.Brush.Companion::verticalGradient(kotlin.collections.List<androidx.compose.ui.graphics.Color>,kotlin.Float,kotlin.Float,androidx.compose.ui.graphics.TileMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "0.0f",
+                    2 to "kotlin.Float.Companion.POSITIVE_INFINITY",
+                    3 to "androidx.compose.ui.graphics.TileMode.Companion.Clamp",
+                )),
+        // DrawScope drawing functions: alpha/style/colorFilter/blendMode (and the geometry
+        // defaults) are elided at almost every call site
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawCircle(androidx.compose.ui.graphics.Brush,kotlin.Float,androidx.compose.ui.geometry.Offset,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).size.minDimension / 2",
+                    2 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).center",
+                    3 to "1.0f",
+                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    5 to "null",
+                    6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawOval(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    3 to "1.0f",
+                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    5 to "null",
+                    6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawRect(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    3 to "1.0f",
+                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    5 to "null",
+                    6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawRoundRect(androidx.compose.ui.graphics.Brush,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,androidx.compose.ui.geometry.CornerRadius,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    3 to "androidx.compose.ui.geometry.CornerRadius.Companion.Zero",
+                    4 to "1.0f",
+                    5 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    6 to "null",
+                    7 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawRoundRect(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,androidx.compose.ui.geometry.CornerRadius,androidx.compose.ui.graphics.drawscope.DrawStyle,kotlin.Float,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
+                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    3 to "androidx.compose.ui.geometry.CornerRadius.Companion.Zero",
+                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    5 to "1.0f",
+                    6 to "null",
+                    7 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        // ---- defaulted CONSTRUCTORS: the TextStyle constructor takes 24 params, 20 of them
+        // defaulted; the dump spells the nullable ones nullable — casting a KMissing object to
+        // a nullable type still throws, so every elided param needs an entry
+        "androidx.compose.ui.text.TextStyle::(androidx.compose.ui.graphics.Color,androidx.compose.ui.unit.TextUnit,androidx.compose.ui.text.font.FontWeight?,androidx.compose.ui.text.font.FontStyle?,androidx.compose.ui.text.font.FontSynthesis?,androidx.compose.ui.text.font.FontFamily?,kotlin.String?,androidx.compose.ui.unit.TextUnit,androidx.compose.ui.text.style.BaselineShift?,androidx.compose.ui.text.style.TextGeometricTransform?,androidx.compose.ui.text.intl.LocaleList?,androidx.compose.ui.graphics.Color,androidx.compose.ui.text.style.TextDecoration?,androidx.compose.ui.graphics.Shadow?,androidx.compose.ui.graphics.drawscope.DrawStyle?,androidx.compose.ui.text.style.TextAlign,androidx.compose.ui.text.style.TextDirection,androidx.compose.ui.unit.TextUnit,androidx.compose.ui.text.style.TextIndent?,androidx.compose.ui.text.PlatformTextStyle?,androidx.compose.ui.text.style.LineHeightStyle?,androidx.compose.ui.text.style.LineBreak,androidx.compose.ui.text.style.Hyphens,androidx.compose.ui.text.style.TextMotion?)" to
+                BuiltinDefaults(defaults = mapOf(
+                    0 to "androidx.compose.ui.graphics.Color.Companion.Unspecified",
+                    1 to "androidx.compose.ui.unit.TextUnit.Companion.Unspecified",
+                    2 to "null",
+                    3 to "null",
+                    4 to "null",
+                    5 to "null",
+                    6 to "null",
+                    7 to "androidx.compose.ui.unit.TextUnit.Companion.Unspecified",
+                    8 to "null",
+                    9 to "null",
+                    10 to "null",
+                    11 to "androidx.compose.ui.graphics.Color.Companion.Unspecified",
+                    12 to "null",
+                    13 to "null",
+                    14 to "null",
+                    15 to "androidx.compose.ui.text.style.TextAlign.Companion.Unspecified",
+                    16 to "androidx.compose.ui.text.style.TextDirection.Companion.Unspecified",
+                    17 to "androidx.compose.ui.unit.TextUnit.Companion.Unspecified",
+                    18 to "null",
+                    19 to "null",
+                    20 to "null",
+                    21 to "androidx.compose.ui.text.style.LineBreak.Companion.Unspecified",
+                    22 to "androidx.compose.ui.text.style.Hyphens.Companion.Unspecified",
+                    23 to "null",
                 )),
     )
 
@@ -537,14 +666,29 @@ object KodeeGlueGenerator {
                     defaults.containsKey(i) -> {
                         // KMissing = konanc's (nop) default marker; null = an unresolvable
                         // object ref (e.g. Dispatchers.Default with no object glue yet), and —
-                        // for COMPOSABLE callees — an elided default argument (the compose
-                        // plugin widens defaulted params to nullable).
-                        // star=false: the synthesized default must SATISFY the declared type's
-                        // inference (SnapshotMutationPolicy<*> leaves T dangling; <Any?> pins it).
-                        // Composable callees: the default fills the null, so the cast is non-null.
-                        val defaultCast = if (tailLen > 0) spell(p, star = false).removeSuffix("?") else spell(p, star = false)
+                        // for COMPOSABLE callees — an ELIDED default argument. The compose
+                        // transform materializes elided composable params as the TYPE NEUTRAL
+                        // (null for objects — while object-typed defaults like TextOverflow.Clip
+                        // are materialized INLINE as their real value — 0 for Int, false for
+                        // Boolean) and does NOT pass the elision mask in the dump, so the
+                        // neutral IS the elision marker: substitute on it. star=false: the
+                        // synthesized default must SATISFY the declared type's inference
+                        // (SnapshotMutationPolicy<*> leaves T dangling; <Any?> pins it).
+                        val defaultIsNull = defaults[i] == "null"
+                        // the dump widens SOURCE-non-null defaulted params to nullable; a
+                        // non-null default expression casts non-null, a null default keeps it
+                        val defaultCast = if (tailLen > 0 && !defaultIsNull) spell(p, star = false).removeSuffix("?") else spell(p, star = false)
+                        val neutralCheck = if (tailLen > 0) {
+                            when {
+                                p == "kotlin.Int" -> " || f.slots[$pbase + $i] == 0"
+                                p == "kotlin.Boolean" -> " || f.slots[$pbase + $i] == false"
+                                p == "kotlin.Float" -> " || f.slots[$pbase + $i] == 0.0f"
+                                p == "kotlin.Long" -> " || f.slots[$pbase + $i] == 0L"
+                                else -> ""
+                            }
+                        } else ""
                         slotArgs.add(
-                            "((if (f.slots[$pbase + $i] === kodee.vm.KMissing || f.slots[$pbase + $i] === null) ${defaults[i]} else f.slots[$pbase + $i]) as $defaultCast)",
+                            "((if (f.slots[$pbase + $i] === kodee.vm.KMissing || f.slots[$pbase + $i] === null$neutralCheck) ${defaults[i]} else f.slots[$pbase + $i]) as $defaultCast)",
                         )
                     }
                     p == "kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>" &&
@@ -632,15 +776,28 @@ object KodeeGlueGenerator {
                     } else {
                         call = "$target(${callArgs.joinToString(", ")})"
                     }
-                    val guard = if (e.params.isNotEmpty() || hasRecv) {
+                    // a defaults entry (Column's elided modifier/alignment, BasicText's style, ...)
+                    // SYNTHESIZES the KMissing slots — the guard must not decline them
+                    val guard = if (defaults.isNotEmpty()) "" else if (e.params.isNotEmpty() || hasRecv) {
                         "    if (kodee.native.ExtTable.hasMissing(f, b, n)) return kodee.native.ExtTable.GlueDeclined\n"
                     } else ""
+                    // a VALUE-returning composable (rememberComposableLambda -> ComposableLambda,
+                    // remember -> T, cache -> T): the trampoline must return the call's result —
+                    // rememberComposableLambda is what the compose transform emits for every
+                    // composable trailing lambda captured at a restartable call site, and its
+                    // result IS the content the caller hands onward
+                    val returnsValue = e.ret.isNotEmpty() && e.ret != "kotlin.Unit" && spell(e.ret) != "Nothing"
+                    val trampoline = if (returnsValue) {
+                        "    val cOuter: @Composable () -> Any? = { $call }\n" +
+                                "    return (cOuter as kotlin.Function2<$COMPOSER, kotlin.Int, kotlin.Any?>).invoke($composerExpr, 1)\n"
+                    } else {
+                        "    val cOuter: @Composable () -> Unit = { $call }\n" +
+                                "    (cOuter as kotlin.Function2<$COMPOSER, kotlin.Int, kotlin.Unit>).invoke($composerExpr, 1)\n" +
+                                "    return kotlin.Unit\n"
+                    }
                     wrappers.add(
                         "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
-                                preStmts.joinToString("") { it + "\n" } + guard +
-                                "    val cOuter: @Composable () -> Unit = { $call }\n" +
-                                "    (cOuter as kotlin.Function2<$COMPOSER, kotlin.Int, kotlin.Unit>).invoke($composerExpr, 1)\n" +
-                                "    return kotlin.Unit\n}\n",
+                                preStmts.joinToString("") { it + "\n" } + guard + trampoline + "}\n",
                     )
                     regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
                     if (builtin?.driver == true) driver = true
@@ -724,7 +881,11 @@ object KodeeGlueGenerator {
             }
             n += 1
             val fid = n
-            val guard = if (e.params.isNotEmpty()) {
+            // KMissing slots for elided default args must be synthesized (builtinDefaults) —
+            // casting a KMissing OBJECT to the declared type throws — so a ctor with elided
+            // defaults and no table entry declines loudly at the first KMissing instead
+            val defaults: Map<Int, String> = builtinDefaults[k]?.defaults ?: emptyMap()
+            val guard = if (e.params.isNotEmpty() && defaults.isEmpty()) {
                 "    if (kodee.native.ExtTable.hasMissing(f, b, n)) return kodee.native.ExtTable.GlueDeclined\n"
             } else ""
             val template = builtinCtorWrappers[k]
@@ -741,7 +902,13 @@ object KodeeGlueGenerator {
                             "    return $expr\n}\n",
                 )
             } else {
-                val args = e.params.indices.joinToString(", ") { i -> "(f.slots[b + $i] as ${spell(e.params[i])})" }
+                val args = e.params.indices.joinToString(", ") { i ->
+                    if (defaults.containsKey(i)) {
+                        "((if (f.slots[b + $i] === kodee.vm.KMissing || f.slots[b + $i] === null) ${defaults[i]} else f.slots[b + $i]) as ${spell(e.params[i], star = false)})"
+                    } else {
+                        "(f.slots[b + $i] as ${spell(e.params[i])})"
+                    }
+                }
                 wrappers.add(
                     "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
                             guard + "    return ${spell(e.owner)}($args)\n}\n",
