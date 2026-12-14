@@ -70,4 +70,21 @@ class KodeeGlueGeneratorTest {
         assertTrue("// (empty glue)" in result.glue)
         assertTrue("GlueGate.arm()" !in result.glue)
     }
+
+    @Test
+    fun `user module decls are skipped when the package does not match the module name`() {
+        // module `palette` declares its class under package `ui.palette`; a dependent's dump
+        // references the class members by the DECLARED KEY, not by any module-name prefix
+        val paletteDump = Path("testResources/kir/user-module-package-mismatch/palette.kir")
+        val appDump = Path("testResources/kir/user-module-package-mismatch/app.kir")
+
+        val result = KodeeGlueGenerator.generate(listOf(paletteDump, appDump), userModules = setOf("palette", "app"))
+
+        // the user class member and the class itself must never get glue
+        assertTrue(result.skipped.any { pair -> pair.second == "user KIR decl (resolved in-VM)" })
+        assertTrue("ui.palette.Palette" !in result.glue)
+        // library exts still get their wrappers
+        assertTrue(result.wrapperCount > 0)
+        assertTrue(result.glue.split("ExtTable.regGen(\"").drop(1).none { it.startsWith("ui.palette.") })
+    }
 }

@@ -12,9 +12,24 @@ import kotlin.io.path.name
 import kotlin.io.path.writeText
 
 /**
- * Everything needed to run ONE MODULE SET in kodee-native hot mode (linuxX64), computed by the
- * CLI from the project model. Like [KodeeHotRunPlan], this stays model-free: paths and
- * arguments only, so the daemon management remains reusable.
+ * The Gradle/KMP target name of a konan target: "linux_x64" -> "linuxX64",
+ * "ios_simulator_arm64" -> "iosSimulatorArm64" (Gradle module/variant naming).
+ */
+fun gradleTargetName(konanTargetName: String): String =
+    konanTargetName.split('_')
+        .mapIndexed { index, part -> if (index == 0) part else part.replaceFirstChar { it.uppercase() } }
+        .joinToString("")
+
+/**
+ * The lowercase target spelling of klib ARTIFACT FILE names: androidx publishes the compose
+ * runtime as one klib per target module, all lowercase — `runtime-iossimulatorarm64-1.13.0.klib`.
+ */
+fun klibArtifactTargetName(konanTargetName: String): String = gradleTargetName(konanTargetName).lowercase()
+
+/**
+ * Everything needed to run ONE MODULE SET in kodee-native hot mode (a leaf native target),
+ * computed by the CLI from the project model. Like [KodeeHotRunPlan], this stays model-free:
+ * paths and arguments only, so the daemon management remains reusable.
  *
  * The flow this plan describes (kodee-native tools/hotproject + ARCHITECTURE.md):
  *  1. the normal task graph builds every module's ABI klib (the compile also DUMPS each hot
@@ -171,16 +186,28 @@ data class KodeeNativeRunPlan(
     /**
      * The VM binary's fingerprint: the glue text, the VM sources, the static module sources,
      * the linked klibs and the compile plugins. A reused binary must have been built from the
-     * very same shape — glue content is what changes on ABI-breaking app edits.
+     * very same shape — glue content is what changes on ABI-breaking app edits, and the VM
+     * and static-module sources are COMPILED INTO the binary, so their content stamps matter:
+     * an edit that keeps the path set must still pay the link.
      */
     fun binaryFingerprint(glueText: String, vmSources: List<Path>, staticSources: List<Path>): String = buildString {
         append(glueText.length).append(':').append(glueText.hashCode()).append('\n')
-        vmSources.forEach { append(it.absolutePathString()).append('\n') }
-        staticSources.forEach { append(it.absolutePathString()).append('\n') }
+        append(targetName).append('\n')
+        vmSources.forEach { append(sourceStamp(it)).append('\n') }
+        staticSources.forEach { append(sourceStamp(it)).append('\n') }
         binaryKlibs.forEach { append(it.absolutePathString()).append('\n') }
         composePluginJar?.let { append(it.absolutePathString()).append('\n') }
         composeStubJar?.let { append(it.absolutePathString()).append('\n') }
         composeRuntimeKlib?.let { append(it.absolutePathString()).append('\n') }
+    }
+
+    private fun sourceStamp(path: Path): String {
+        val attributes = try {
+            Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java)
+        } catch (expected: java.io.IOException) {
+            return "${path.absolutePathString()} (missing)"
+        }
+        return "${path.absolutePathString()}@${attributes.size()}:${attributes.lastModifiedTime().toInstant()}"
     }
 
     /** True when the on-disk binary matches [fingerprint] (and exists). */
@@ -193,15 +220,29 @@ data class KodeeNativeRunPlan(
         binaryFingerprintFile.toFile().writeText(fingerprint)
     }
 
-    /** The kodee-native VM sources compiled into every binary. */
-    fun vmSources(): List<Path> =
-        kodeeNativeRepo.resolve("src").toFile()
-            .walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .map { it.toPath() }
-            .sortedBy { it.name }
-            .toList()
+    /**
+     * The kodee-native VM sources compiled into every binary: the common tree plus the
+     * target's KMP platform source sets (the `src@<family>` dir of the expect/actual
+     * split, the `src@<target>` leaf dir when present).
+     */
+    fun vmSources(targetName: String): List<Path> = platformSourceRoots(targetName)
+        .flatMap { root -> root.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() } }
+        .sortedBy { it.name }
+        .toList()
+
+    private fun platformSourceRoots(targetName: String): List<Path> = buildList {
+        add(kodeeNativeRepo.resolve("src"))
+        when {
+            targetName.startsWith("linux_") -> add(kodeeNativeRepo.resolve("src@linux"))
+            targetName.substringBefore('_') in APPLE_FAMILIES -> add(kodeeNativeRepo.resolve("src@apple"))
+        }
+        add(kodeeNativeRepo.resolve("src@${gradleTargetName(targetName)}"))
+    }.filter { Files.isDirectory(it) }.distinct()
 
     private fun javaExecutable(): String =
         ProcessHandle.current().info().command().orElse("java")
+
+    private companion object {
+        val APPLE_FAMILIES = setOf("macos", "ios", "tvos", "watchos")
+    }
 }

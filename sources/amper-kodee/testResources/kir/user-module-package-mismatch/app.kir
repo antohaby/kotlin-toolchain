@@ -1,0 +1,13 @@
+(kir "1.0" module="app")
+(file #48 path="Main.kt")
+(ext id=100000 kind=ctor owner="kotlin.Any" params=[])
+(ext id=100001 kind=fun owner="ui.palette.Palette" name="<get-accent>" params=[] ret="androidx.compose.ui.graphics.Color" flags=[])
+(ext id=100002 kind=class fq="ui.palette.Palette")
+(ext id=100003 kind=fun owner="kotlin.io" name="println" params=[kotlin.Any?] ret="kotlin.Unit" flags=[])
+(fun #10 key="app.main" name="main" ret="kotlin.Unit" flags=[]
+  (body #11
+    (call kind=static @100003
+      (const null)
+    )
+  )
+)

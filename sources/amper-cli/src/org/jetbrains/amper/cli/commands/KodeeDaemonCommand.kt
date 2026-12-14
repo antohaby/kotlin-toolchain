@@ -20,7 +20,8 @@ import kotlin.io.path.readText
  * on purpose — that is what keeps the compiler session hot between invocations):
  *
  *  - the multi-unit JVM hot compiler daemon (`kodee-hot/multi`, control API),
- *  - the native hot dump daemons, one per hot module (`kodee-native/daemons/<module>`).
+ *  - the resident native hot compiler daemon of every target that ran in kodee mode
+ *    (`kodee-native/<konan target>/`).
  *
  *   kotlin kodee-daemon status       — every daemon and its last state
  *   kotlin kodee-daemon stop         — stop them all
@@ -51,8 +52,8 @@ internal class KodeeDaemonCommand : AmperProjectAwareCommand(name = "kodee-daemo
 
     override suspend fun run(cliContext: ProjectCliContext) {
         val jvmDirs = jvmDaemonDirs(cliContext)
-        val nativeDir = nativeDaemonDir(cliContext)
-        if (jvmDirs.isEmpty() && !java.nio.file.Files.isDirectory(nativeDir)) {
+        val nativeDirs = nativeDaemonDirs(cliContext)
+        if (jvmDirs.isEmpty() && nativeDirs.isEmpty()) {
             if (action == Action.status) {
                 println("No hot compiler daemons (none were started with `kotlin run --kodee`).")
                 return
@@ -89,14 +90,15 @@ internal class KodeeDaemonCommand : AmperProjectAwareCommand(name = "kodee-daemo
             }
         }
 
-        if (java.nio.file.Files.isDirectory(nativeDir)) {
+        for (nativeDir in nativeDirs) {
+            val targetName = nativeDir.fileName.toString()
             when (action) {
-                Action.status -> println("native: ${KodeeNativeDaemonManager.daemonStatus(nativeDir)}")
+                Action.status -> println("native[$targetName]: ${KodeeNativeDaemonManager.daemonStatus(nativeDir)}")
                 Action.stop -> {
                     val stopped = KodeeNativeDaemonManager.stopDaemon(nativeDir)
                     println(
-                        if (stopped) "native: hot compiler daemon stopped"
-                        else "native: hot compiler daemon was not running",
+                        if (stopped) "native[$targetName]: hot compiler daemon stopped"
+                        else "native[$targetName]: hot compiler daemon was not running",
                     )
                 }
             }
@@ -111,7 +113,18 @@ internal class KodeeDaemonCommand : AmperProjectAwareCommand(name = "kodee-daemo
             .filter { dir -> module == null || dir.fileName.toString() == module }
     }
 
-    /** The single native hot compiler daemon's state directory (`kodee-native/`). */
-    private fun nativeDaemonDir(cliContext: ProjectCliContext): java.nio.file.Path =
-        cliContext.buildOutputRoot.path.resolve("kodee-native")
+    /**
+     * The native hot compiler daemons' state directories — one per konan target
+     * (`kodee-native/<target>/`), each holding its own resident daemon. A legacy flat
+     * `kodee-native/` layout (the daemon state directly in the root) is still recognized.
+     */
+    private fun nativeDaemonDirs(cliContext: ProjectCliContext): List<java.nio.file.Path> {
+        val root = cliContext.buildOutputRoot.path.resolve("kodee-native")
+        if (!Files.isDirectory(root)) return emptyList()
+        val subDirs = Files.list(root).use { it.filter { dir -> Files.isDirectory(dir) }.toList() }
+            .filter { dir -> module == null || dir.fileName.toString() == module }
+        if (subDirs.isNotEmpty()) return subDirs
+        // legacy flat layout: the daemon state lives in kodee-native/ itself
+        return if (Files.exists(root.resolve("daemon.pid"))) [root] else emptyList()
+    }
 }

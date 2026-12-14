@@ -21,6 +21,7 @@ import org.jetbrains.amper.kodee.KodeeNativeDaemonManager
 import org.jetbrains.amper.kodee.KodeeNativeModulePlan
 import org.jetbrains.amper.kodee.KodeeNativeRunPlan
 import org.jetbrains.amper.kodee.KodeeNativeStaticModulePlan
+import org.jetbrains.amper.kodee.klibArtifactTargetName
 import org.jetbrains.amper.processes.ProcessInput
 import org.jetbrains.amper.processes.output.ProcessOutputMode
 import org.jetbrains.amper.tasks.AllRunSettings
@@ -40,8 +41,8 @@ import kotlin.io.path.writeText
 import kotlin.time.Duration.Companion.minutes
 
 /**
- * Runs a native (linuxX64) application module under the kodee-native VM with resident hot dump
- * daemons — the native counterpart of [KodeeHotRun]:
+ * Runs a native application module (any leaf native target: linux, macOS, iOS...) under the
+ * kodee-native VM with resident hot dump daemons — the native counterpart of [KodeeHotRun]:
  *
  *  1. resolve the flow's artifacts: the kodee-native repository (VM sources, hotdump, the kodee-api
  *     publish script), the local snapshot Kotlin/Native dist (KOTLIN_NATIVE_DIST — every native
@@ -94,6 +95,37 @@ internal object KodeeNativeHotRun {
                     "(${plan.modules.size} hot module(s): ${plan.modules.joinToString { it.moduleName }}; " +
                     "static: ${plan.staticModules.joinToString { it.moduleName }})",
         )
+        when (platform) {
+            // an iOS simulator app is a proper UIApplication: package the VM binary as a .app,
+            // install it on a simulator and stream its console while a sync loop carries fresh
+            // KIR dumps into the app container
+            Platform.IOS_SIMULATOR_ARM64 ->
+                KodeeIosAppRunner.runOnIosSimulator(cliContext, plan, module.userReadableName)
+            // device and other Apple simulators build fine but have no launch wiring yet
+            // (signing and provisioning for devices; a runner per Apple simulator family)
+            Platform.IOS_ARM64, Platform.IOS_X64,
+            Platform.TVOS_ARM64, Platform.TVOS_X64, Platform.TVOS_SIMULATOR_ARM64,
+            Platform.WATCHOS_ARM32, Platform.WATCHOS_ARM64, Platform.WATCHOS_DEVICE_ARM64,
+            Platform.WATCHOS_SIMULATOR_ARM64,
+                -> userReadableError(
+                    "The kodee-native VM binary for ${platform.pretty} is built, but launching it is not " +
+                            "wired up yet. Run the module on a supported platform instead " +
+                            "(--platform iosSimulatorArm64 for iOS).",
+                )
+            else -> runProcess(
+                cliContext,
+                plan,
+                workingDir,
+            )
+        }
+        // the VM process is a child of the CLI and dies with it; the daemons stay hot
+    }
+
+    private suspend fun runProcess(
+        cliContext: ProjectCliContext,
+        plan: KodeeNativeRunPlan,
+        workingDir: Path,
+    ) {
         cliContext.processRunner.runProcess(
             workingDir = workingDir,
             command = buildList {
@@ -106,7 +138,6 @@ internal object KodeeNativeHotRun {
             outputMode = ProcessOutputMode.Inherit, // safe because the progress widget is hidden for run tasks
             input = ProcessInput.Inherit,
         )
-        // the VM process is a child of the CLI and dies with it; the daemons stay hot
     }
 
     // ---------------------------------------------------------------- flow artifacts
@@ -232,7 +263,11 @@ internal object KodeeNativeHotRun {
             .any { config -> config.id == COMPOSE_COMPILER_PLUGIN_ID }
 
         val anyComposes = hot.any { m -> isCompose(m) }
-        val stateDir = cliContext.buildOutputRoot.path.resolve("kodee-native")
+        val targetName = konanTargetName(platform)
+        // one state dir per konan target: the daemon's sessions and the VM binary are
+        // target-specific, and concurrent runs against different targets must not evict
+        // each other's warm state
+        val stateDir = cliContext.buildOutputRoot.path.resolve("kodee-native/$targetName")
         val hotModuleKlibs = hot.mapNotNull { m -> klibByModule[m]?.compiledKlib }.toSet()
 
         val modulePlans = hot.map { m ->
@@ -296,7 +331,12 @@ internal object KodeeNativeHotRun {
         // the glue, so no module klib of the closure (hot or static) may be linked too
         val closureModuleKlibs = closure.mapNotNull { pair -> klibByModule[pair.first]?.compiledKlib }.toSet()
         val binaryKlibs = appResult.dependencyKlibs.filter { klib -> klib !in closureModuleKlibs }
-        val composeRuntimeKlib = binaryKlibs.firstOrNull { klib -> klib.name.startsWith("runtime-linuxx64") }
+        // androidx publishes the compose runtime as one klib per target module, the file
+        // names all lowercase (`runtime-iossimulatorarm64-1.13.0.klib`)
+        val klibTarget = klibArtifactTargetName(targetName)
+        val composeRuntimeKlib = binaryKlibs.firstOrNull { klib ->
+            klib.name.startsWith("runtime-") && klib.name.contains(klibTarget)
+        }
 
         KodeeNativeRunPlan(
             appModuleName = module.userReadableName,
@@ -308,7 +348,7 @@ internal object KodeeNativeHotRun {
             composeStubJar = if (anyComposes) progressStubJar else null,
             kodeeNativeRepo = artifacts.kodeeNativeRepo,
             konanDist = artifacts.konanDist,
-            targetName = konanTargetName(platform),
+            targetName = targetName,
             stateDir = stateDir,
         )
     }
@@ -341,7 +381,27 @@ internal object KodeeNativeHotRun {
 
     private fun konanTargetName(platform: Platform): String = when (platform) {
         Platform.LINUX_X64 -> "linux_x64"
-        else -> userReadableError("KoDeE native mode supports linuxX64 for now, but the target is '${platform.pretty}'")
+        Platform.LINUX_ARM64 -> "linux_arm64"
+        Platform.MACOS_X64 -> "macos_x64"
+        Platform.MACOS_ARM64 -> "macos_arm64"
+        Platform.IOS_ARM64 -> "ios_arm64"
+        Platform.IOS_X64 -> "ios_x64"
+        Platform.IOS_SIMULATOR_ARM64 -> "ios_simulator_arm64"
+        Platform.TVOS_ARM64 -> "tvos_arm64"
+        Platform.TVOS_X64 -> "tvos_x64"
+        Platform.TVOS_SIMULATOR_ARM64 -> "tvos_simulator_arm64"
+        Platform.WATCHOS_ARM32 -> "watchos_arm32"
+        Platform.WATCHOS_ARM64 -> "watchos_arm64"
+        Platform.WATCHOS_DEVICE_ARM64 -> "watchos_device_arm64"
+        Platform.WATCHOS_SIMULATOR_ARM64 -> "watchos_simulator_arm64"
+        Platform.MINGW_X64 -> "mingw_x64"
+        Platform.ANDROID_NATIVE_ARM32 -> "android_arm32"
+        Platform.ANDROID_NATIVE_ARM64 -> "android_arm64"
+        Platform.ANDROID_NATIVE_X64 -> "android_x64"
+        Platform.ANDROID_NATIVE_X86 -> "android_x86"
+        else -> userReadableError(
+            "KoDeE native mode supports the leaf native targets, but the target is '${platform.pretty}'",
+        )
     }
 
     private fun moduleDoesNotApplyPluginMessage(module: AmperModule): String =
@@ -411,7 +471,7 @@ internal object KodeeNativeHotRun {
         artifacts: FlowArtifacts,
         cliContext: ProjectCliContext,
     ) {
-        val vmSources = plan.vmSources()
+        val vmSources = plan.vmSources(plan.targetName)
         val staticSources = plan.staticModules
             .flatMap { module -> module.sourceRoots }
             .flatMap { root -> root.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() } }
@@ -437,6 +497,7 @@ internal object KodeeNativeHotRun {
             plan.composePluginJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
             plan.composeStubJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
             plan.composeRuntimeKlib?.let { klib -> add("-friend-modules=${klib.absolutePathString()}") }
+            add("-target"); add(plan.targetName)
             add("-e"); add(VM_ENTRY)
             add("-opt")
             add("-o"); add(plan.binaryPath.absolutePathString())

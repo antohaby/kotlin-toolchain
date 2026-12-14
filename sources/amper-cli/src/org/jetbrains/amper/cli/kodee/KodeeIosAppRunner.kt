@@ -1,0 +1,285 @@
+/*
+ * Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+ */
+
+package org.jetbrains.amper.cli.kodee
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.apache.maven.artifact.versioning.ComparableVersion
+import org.jetbrains.amper.cli.context.ProjectCliContext
+import org.jetbrains.amper.cli.userReadableError
+import org.jetbrains.amper.kodee.KodeeNativeRunPlan
+import org.jetbrains.amper.processes.output.ProcessOutputMode
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
+import kotlin.io.path.absolutePathString
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.writeText
+import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * Runs the kodee-native VM binary as an iPhone simulator app — the iOS counterpart of the
+ * plain `run the binary with --kir` path of [KodeeNativeHotRun]:
+ *
+ *  1. package the freshly linked VM binary as a minimal `.app` bundle (an unsigned bundle is
+ *     fine on the simulator),
+ *  2. pick a booted iPhone simulator (booting one if none is), install the app,
+ *  3. seed the app bundle with the current KIR dumps and keep syncing fresh dumps into the
+ *     INSTALLED bundle while the app runs — the simulator's per-device storage lives on the
+ *     host filesystem, so a hot reload is just a file copy the VM's `--watch` poll picks up,
+ *  4. `simctl launch --console` so the app's stdout/stderr (reload reports included) stream
+ *     straight into the CLI terminal.
+ */
+internal object KodeeIosAppRunner {
+
+    private const val XCRUN = "/usr/bin/xcrun"
+    private const val EXECUTABLE_NAME = "kodee-native"
+    private const val IOS_RUNTIME_ID_PREFIX = "com.apple.CoreSimulator.SimRuntime.iOS-"
+    private const val SYNC_INTERVAL_MS = 200L
+
+    internal data class SimulatorDevice(val udid: String, val name: String, val runtimeVersion: String, val booted: Boolean)
+
+    suspend fun runOnIosSimulator(cliContext: ProjectCliContext, plan: KodeeNativeRunPlan, moduleName: String) {
+        val bundleId = bundleIdOf(cliContext, moduleName)
+        val device = selectAndBootIphoneSimulator(cliContext)
+        val appPath = packageApp(plan, bundleId, moduleName)
+        installApp(cliContext, device.udid, appPath)
+
+        // the INSTALLED copy of the bundle, inside the simulator's on-disk device storage
+        val installedApp = appContainerOf(cliContext, device.udid, bundleId)
+        val kirDir = installedApp.resolve("kir")
+        kirDir.createDirectories()
+        seedKir(plan, kirDir)
+
+        logger.info("Launching '$bundleId' on '${device.name}' (KIR synced live into $kirDir)")
+        coroutineScope {
+            val syncJob = launch { syncKirLoop(plan, kirDir) }
+            try {
+                runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan)
+            } finally {
+                syncJob.cancel()
+            }
+        }
+        // the app outlives the CLI process (simctl launches it into the simulator), like the
+        // regular `run` on iOS; the daemons stay hot
+    }
+
+    // ---------------------------------------------------------------- bundle
+
+    private fun bundleIdOf(cliContext: ProjectCliContext, moduleName: String): String {
+        val project = cliContext.projectRoot.path.fileName.toString()
+        val raw = "kodee.$project.$moduleName"
+        val sanitized = raw.map { c -> if (c.isLetterOrDigit() || c == '.') c else '-' }
+            .joinToString("")
+            .trim('.', '-')
+        return if (sanitized.isEmpty()) "kodee.app" else sanitized
+    }
+
+    private suspend fun packageApp(plan: KodeeNativeRunPlan, bundleId: String, moduleName: String): Path {
+        val appDir = plan.stateDir.resolve("ios/${sanitizeFileName(moduleName)}.app")
+        appDir.createDirectories()
+        appDir.resolve(EXECUTABLE_NAME).deleteIfExists()
+        plan.binaryPath.copyTo(appDir.resolve(EXECUTABLE_NAME))
+        appDir.resolve("Info.plist").writeText(infoPlist(bundleId, moduleName))
+        return appDir
+    }
+
+    private fun infoPlist(bundleId: String, moduleName: String): String = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleExecutable</key><string>$EXECUTABLE_NAME</string>
+            <key>CFBundleIdentifier</key><string>$bundleId</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>$moduleName</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+            <key>MinimumOSVersion</key><string>15.0</string>
+            <key>UILaunchScreen</key><dict/>
+        </dict>
+        </plist>
+    """.trimIndent()
+
+    private fun sanitizeFileName(name: String): String =
+        name.map { c -> if (c.isLetterOrDigit() || c in "-_+") c else '-' }.joinToString("")
+
+    // ---------------------------------------------------------------- simulator
+
+    private suspend fun selectAndBootIphoneSimulator(cliContext: ProjectCliContext): SimulatorDevice {
+        val candidates = listIphoneSimulators(cliContext)
+        val booted = candidates.firstOrNull { device -> device.booted }
+        if (booted != null) return booted
+        val device = candidates.maxByOrNull { device -> ComparableVersion(device.runtimeVersion) }
+            ?: userReadableError(
+                "No available iPhone simulator found. Create one (Xcode > Settings > Platforms, or " +
+                        "`xcrun simctl create \"iPhone\" com.apple.CoreSimulator.SimDeviceType.iPhone-17 <runtime>`), " +
+                        "then re-run.",
+            )
+        simctl(cliContext, "boot", device.udid, checkExitCode = false)
+        simctl(cliContext, "bootstatus", device.udid, "-b")
+        openSimulatorWindow(cliContext)
+        return device
+    }
+
+    private suspend fun openSimulatorWindow(cliContext: ProjectCliContext) {
+        // best effort: showing the window is a convenience, a headless boot runs the app too
+        try {
+            cliContext.processRunner.runProcess(
+                workingDir = kotlin.io.path.Path("."),
+                command = ["open", "-a", "Simulator"],
+                outputMode = ProcessOutputMode.Discard,
+            )
+        } catch (expected: Exception) {
+            logger.debug("Could not show the Simulator window: {}", expected.toString())
+        }
+    }
+
+    private suspend fun listIphoneSimulators(cliContext: ProjectCliContext): List<SimulatorDevice> {
+        val output = simctlCapture(cliContext, "list", "devices", "--json", "available")
+        val devicesByRuntime = Json.parseToJsonElement(output).jsonObject["devices"]?.jsonObject
+            ?: userReadableError("Unexpected 'simctl list devices' output: no 'devices' object")
+        val candidates = ArrayList<SimulatorDevice>()
+        for (runtimeEntry in devicesByRuntime) {
+            val runtimeId = runtimeEntry.key
+            if (!runtimeId.startsWith(IOS_RUNTIME_ID_PREFIX)) continue
+            val runtimeVersion = runtimeId.removePrefix(IOS_RUNTIME_ID_PREFIX).replace('-', '.')
+            for (device in runtimeEntry.value.jsonArray) {
+                val fields = device.jsonObject
+                val name = fields["name"]?.jsonPrimitive?.content ?: continue
+                if (!name.contains("iPhone")) continue
+                val udid = fields["udid"]?.jsonPrimitive?.content ?: continue
+                val state = fields["state"]?.jsonPrimitive?.content ?: ""
+                candidates += SimulatorDevice(
+                    udid = udid,
+                    name = name,
+                    runtimeVersion = runtimeVersion,
+                    booted = state.equals("booted", ignoreCase = true),
+                )
+            }
+        }
+        return candidates
+    }
+
+    private suspend fun installApp(cliContext: ProjectCliContext, deviceId: String, appPath: Path) =
+        simctl(cliContext, "install", deviceId, appPath.absolutePathString())
+
+    private suspend fun appContainerOf(cliContext: ProjectCliContext, deviceId: String, bundleId: String): Path {
+        val output = simctlCapture(cliContext, "get_app_container", deviceId, bundleId, "app")
+        val container = kotlin.io.path.Path(output.trim())
+        if (!container.exists()) {
+            userReadableError("The app $bundleId does not appear to be installed on simulator $deviceId.")
+        }
+        return container
+    }
+
+    // ---------------------------------------------------------------- KIR sync
+
+    private fun seedKir(plan: KodeeNativeRunPlan, kirDir: Path) {
+        for (artifact in plan.kirArtifacts) {
+            artifact.copyTo(kirDir.resolve(artifact.name), overwrite = true)
+        }
+    }
+
+    /**
+     * Carries fresh KIR dumps into the installed app bundle while the app runs: the resident
+     * daemon rewrites `build/kir/<module>.kir` after every save, and the VM's `--watch` poll
+     * inside the simulator picks the copy up. Moves are atomic so the VM never reads a
+     * half-written dump.
+     */
+    private suspend fun syncKirLoop(plan: KodeeNativeRunPlan, kirDir: Path) {
+        val lastStamp = HashMap<Path, Pair<Long, Long>>()
+        while (currentCoroutineContext().isActive) {
+            for (artifact in plan.kirArtifacts) {
+                val stamp = stampOf(artifact) ?: continue
+                if (lastStamp[artifact] == stamp) continue
+                lastStamp[artifact] = stamp
+                val target = kirDir.resolve(artifact.name)
+                val temp = kirDir.resolve(artifact.name + ".tmp")
+                artifact.copyTo(temp, overwrite = true)
+                temp.moveTo(target, REPLACE_EXISTING, ATOMIC_MOVE)
+                logger.info("Synced ${artifact.name} into the app bundle")
+            }
+            delay(SYNC_INTERVAL_MS.milliseconds)
+        }
+    }
+
+    private fun stampOf(path: Path): Pair<Long, Long>? {
+        val attributes = try {
+            Files.readAttributes(path, BasicFileAttributes::class.java)
+        } catch (expected: java.io.IOException) {
+            return null
+        }
+        return attributes.lastModifiedTime().toMillis() to attributes.size()
+    }
+
+    // ---------------------------------------------------------------- launch
+
+    private suspend fun runConsoleApp(
+        cliContext: ProjectCliContext,
+        deviceId: String,
+        bundleId: String,
+        kirDir: Path,
+        plan: KodeeNativeRunPlan,
+    ) {
+        cliContext.processRunner.runProcess(
+            workingDir = kotlin.io.path.Path("."),
+            command = buildList {
+                add(XCRUN); add("simctl"); add("launch")
+                add("--console"); add("--terminate-running-process")
+                add(deviceId); add(bundleId)
+                for (artifact in plan.kirArtifacts) {
+                    add("--kir"); add(kirDir.resolve(artifact.name).absolutePathString())
+                }
+                add("--watch")
+            },
+            outputMode = ProcessOutputMode.Inherit,
+        )
+    }
+
+    // ---------------------------------------------------------------- simctl
+
+    private suspend fun simctlCapture(cliContext: ProjectCliContext, vararg args: String): String {
+        val result = cliContext.processRunner.runProcess(
+            workingDir = kotlin.io.path.Path("."),
+            command = [XCRUN, "simctl"] + args.toList(),
+            outputMode = ProcessOutputMode.capture(),
+        )
+        if (result.exitCode.value != 0) {
+            userReadableError("`xcrun simctl ${args.joinToString(" ")}` failed with exit code ${result.exitCode.value}")
+        }
+        return result.stdout
+    }
+
+    private suspend fun simctl(cliContext: ProjectCliContext, vararg args: String, checkExitCode: Boolean = true) {
+        val result = cliContext.processRunner.runProcess(
+            workingDir = kotlin.io.path.Path("."),
+            command = [XCRUN, "simctl"] + args.toList(),
+            outputMode = ProcessOutputMode.capture(),
+        )
+        if (checkExitCode && result.exitCode.value != 0) {
+            userReadableError("`xcrun simctl ${args.joinToString(" ")}` failed with exit code ${result.exitCode.value}")
+        }
+    }
+}
+
+private val logger = org.slf4j.LoggerFactory.getLogger("kodee-ios")

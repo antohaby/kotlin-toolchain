@@ -1,0 +1,12 @@
+(kir "1.0" module="palette")
+(file #44 path="Palette.kt")
+(class #1 key="ui.palette.Palette" kind=object super=[kotlin.Any]
+  (fun #3 key="ui.palette.Palette.<init>()" name="<init>" ret="ui.palette.Palette" flags=[ctor] primary=true this="#2"
+    (delegating @100000
+    )
+    (init-fields #1)
+  )
+  (fun #5 key="ui.palette.Palette.<get-accent>()" name="<get-accent>" ret="androidx.compose.ui.graphics.Color" flags=[] accessor=true
+    (param #6 kind=dispatch name="<this>" type="ui.palette.Palette")
+  )
+)

@@ -5,6 +5,7 @@
 package org.jetbrains.amper.kodee
 
 import java.nio.file.Path
+import kotlin.io.path.nameWithoutExtension
 import kotlin.io.path.readText
 
 /**
@@ -100,6 +101,20 @@ object KodeeGlueGenerator {
         return out
     }
 
+    /** Head-line keys of a dump's own declarations (`(class|object|enum|fun|ctor) #<id> key="..."`). */
+    private val DECL_KEY_RE = Regex("""^\((?:class|object|enum|fun|ctor) #\d+ key="([^"]*)""", RegexOption.MULTILINE)
+
+    /**
+     * The declaration keys a set of KIR dumps DECLARE (classes, objects, enums, functions,
+     * constructors) — the complete ownership surface of those modules, robust against the
+     * package not matching the module name.
+     */
+    private fun declaredKeysOf(dumps: List<Path>): Set<String> = buildSet {
+        for (dump in dumps) {
+            DECL_KEY_RE.findAll(dump.readText()).forEach { m -> add(m.groups[1]!!.value) }
+        }
+    }
+
     private fun parseExts(path: Path): List<ExtDecl> = EXT_RE.findAll(path.readText()).map { m ->
         val body = m.groups[1]!!.value
         val params = ArrayList(splitParams(grabAttr(body, "params") ?: ""))
@@ -146,10 +161,55 @@ object KodeeGlueGenerator {
         "androidx.compose.runtime.Updater" to "androidx.compose.runtime.Updater<Any?>",
         "androidx.compose.runtime.MutableState" to "androidx.compose.runtime.MutableState<Any?>",
         "kotlin.collections.MutableList" to "kotlin.collections.MutableList<Any?>",
+        // stdlib types the dump spells RAW (erased typevars): a bare cast does not compile
+        "kotlin.collections.List" to "kotlin.collections.List<*>",
+        "kotlin.collections.Collection" to "kotlin.collections.Collection<*>",
+        "kotlin.collections.Iterable" to "kotlin.collections.Iterable<*>",
+        "kotlin.collections.Iterator" to "kotlin.collections.Iterator<*>",
+        "kotlin.collections.MutableIterator" to "kotlin.collections.MutableIterator<*>",
+        "kotlin.Triple" to "kotlin.Triple<*, *, *>",
+        // function types: the value params are pinned (a star projection prohibits invoking),
+        // the return stays star (captured to Any?)
+        "kotlin.Function0" to "kotlin.Function0<*>",
+        "kotlin.Function1" to "kotlin.Function1<Any?, *>",
+        "kotlin.Function2" to "kotlin.Function2<Any?, Any?, *>",
+        "kotlin.Function3" to "kotlin.Function3<Any?, Any?, Any?, *>",
+        "kotlin.Function4" to "kotlin.Function4<Any?, Any?, Any?, Any?, *>",
+        "kotlin.Function5" to "kotlin.Function5<Any?, Any?, Any?, Any?, Any?, *>",
     )
 
     private const val COMPOSER = "androidx.compose.runtime.Composer"
     private val composableTail = listOf("androidx.compose.runtime.Composer?", "kotlin.Int")
+
+    /**
+     * How many trailing params of a composable ext are the plugin's own (composer, changed[,
+     * default-eligibility mask]) plumbing: 3 when the callee has default arguments, 2 when not,
+     * 0 for non-composables. Only compose-touched declarations spell the composer param, so the
+     * match is unambiguous.
+     */
+    private fun composableTailLen(params: List<String>): Int = when {
+        params.size >= 3 && params.takeLast(3) ==
+                listOf("androidx.compose.runtime.Composer?", "kotlin.Int", "kotlin.Int") -> 3
+        params.size >= 2 && params.takeLast(2) == composableTail -> 2
+        else -> 0
+    }
+
+    /**
+     * The source-level cast spelling of a composable-LAMBDA parameter: `kotlin.FunctionN<A0..Ak,
+     * Composer, Int, Unit>` with at least ONE real parameter (scoped content like Column's
+     * `ColumnScope.() -> Unit`). The zero-arg `Function2<Composer,Int,Unit>` shape stays
+     * table-driven — not every such param is composable (e.g. Updater.updateScope).
+     */
+    private fun composableLambdaSpell(p: String): String? {
+        val m = genericRe.matchEntire(p) ?: return null
+        val arity = m.groups[1]!!.value.removePrefix("kotlin.Function").toIntOrNull() ?: return null
+        if (arity < 3) return null
+        val parts = splitParams(m.groups[2]!!.value)
+        if (parts.size != arity + 1) return null
+        if (parts.takeLast(3) != listOf(COMPOSER, "kotlin.Int", "kotlin.Unit")) return null
+        val args = parts.dropLast(3).joinToString(", ") { spell(it) }
+        return "($args) -> kotlin.Unit"
+    }
 
     /** Composable-call wrapper EXPRESSIONS (used inside the @Composable trampoline lambda). */
     private val composableWrappers = mapOf(
@@ -167,6 +227,9 @@ object KodeeGlueGenerator {
     /** Which ext params (positions) are COMPOSABLE-LAMBDA values (the ComposableFunctionN marker). */
     private val composableLambdaParams = mapOf(
         "androidx.compose.runtime.Composition::setContent(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
+        // a project's static shell can take a @Composable root too (plain function, no
+        // composer tail of its own)
+        "infra::runApp(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
     )
 
     /** `kotlin.coroutines.SuspendFunctionN<...>` -> N (declared params), else null. */
@@ -250,6 +313,23 @@ object KodeeGlueGenerator {
                 // to the concrete type makes TEngine/TConfiguration inferrable. A non-CIO engine
                 // factory would CCE here — loud, extend the table then.
                 "io.ktor.server.engine.embeddedServer(({S:0} as io.ktor.server.cio.CIO), {ARG:1}, {ARG:2}, {ARG:3}, {ARG:4})",
+        // konanc lowers ULong bit plumbing to reads of the internal `data` Long — the public
+        // equivalent is toLong() (same value, same every platform)
+        "kotlin.ULong::<get-data>()" to "{RECV}.toLong()",
+    )
+
+    /**
+     * Hand-written CONSTRUCTOR expressions for value classes whose IR construction is spelled
+     * through an internal constructor the glue cannot call. Placeholders: `{S:i}` raw slot read.
+     */
+    private val builtinCtorWrappers = mapOf(
+        // BasicText's default `overflow = TextOverflow.Clip` materializes in the IR as the
+        // internal value-class constructor call with the constant 0 (Clip's backing int). Only
+        // Clip crosses this wrapper so far — loud on anything else; extend when an app uses
+        // another overflow value. (ctor exts carry no name attr — the key's name part is empty)
+        "androidx.compose.ui.text.style.TextOverflow::(kotlin.Int)" to
+                "if (({S:0} as Int) == 0) androidx.compose.ui.text.style.TextOverflow.Companion.Clip " +
+                "else error(\"kodee glue: only TextOverflow.Clip is constructible (got {S:0})\")",
     )
 
     /** Default-argument expressions for declarations whose defaults konanc compiles as (nop)/KMissing
@@ -278,11 +358,44 @@ object KodeeGlueGenerator {
         // slot (konanc dumps defaults as (nop))
         "androidx.compose.runtime::mutableStateOf(T,androidx.compose.runtime.SnapshotMutationPolicy<T>)" to
                 BuiltinDefaults(defaults = mapOf(1 to "androidx.compose.runtime.structuralEqualityPolicy<kotlin.Any?>()")),
+        // COMPOSABLE functions with default arguments: the compose plugin widens defaulted
+        // params to nullable and passes null at the call site when the default is elided —
+        // the glue calls the source-level declaration, so it must fill the defaults itself.
+        // (Params the source declares nullable stay nullable and need no entry.)
+        "androidx.compose.foundation.layout::Column(androidx.compose.ui.Modifier?,androidx.compose.foundation.layout.Arrangement.Vertical?,androidx.compose.ui.Alignment.Horizontal?,kotlin.Function3<androidx.compose.foundation.layout.ColumnScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int,kotlin.Int)" to
+                BuiltinDefaults(defaults = mapOf(
+                    0 to "androidx.compose.ui.Modifier",
+                    1 to "androidx.compose.foundation.layout.Arrangement.Top",
+                    2 to "androidx.compose.ui.Alignment.Start",
+                )),
+        "androidx.compose.foundation.layout::Row(androidx.compose.ui.Modifier?,androidx.compose.foundation.layout.Arrangement.Horizontal?,androidx.compose.ui.Alignment.Vertical?,kotlin.Function3<androidx.compose.foundation.layout.RowScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int,kotlin.Int)" to
+                BuiltinDefaults(defaults = mapOf(
+                    0 to "androidx.compose.ui.Modifier",
+                    1 to "androidx.compose.foundation.layout.Arrangement.Start",
+                    // Row's verticalAlignment default is the companion val Alignment.Top
+                    // (a Vertical) — `Alignment.Vertical.Top` does not resolve through an FQ chain
+                    2 to "androidx.compose.ui.Alignment.Top",
+                )),
+        "androidx.compose.foundation.layout::Box(androidx.compose.ui.Modifier?,androidx.compose.ui.Alignment?,kotlin.Boolean,kotlin.Function3<androidx.compose.foundation.layout.BoxScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int,kotlin.Int)" to
+                BuiltinDefaults(defaults = mapOf(
+                    0 to "androidx.compose.ui.Modifier",
+                    1 to "androidx.compose.ui.Alignment.Center",
+                )),
+        "androidx.compose.foundation.text::BasicText(kotlin.String,androidx.compose.ui.Modifier?,androidx.compose.ui.text.TextStyle?,kotlin.Function1<androidx.compose.ui.text.TextLayoutResult,kotlin.Unit>?,androidx.compose.ui.text.style.TextOverflow,kotlin.Boolean,kotlin.Int,kotlin.Int,androidx.compose.ui.graphics.ColorProducer?,androidx.compose.foundation.text.TextAutoSize?,androidx.compose.runtime.Composer?,kotlin.Int,kotlin.Int)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "androidx.compose.ui.Modifier",
+                    2 to "androidx.compose.ui.text.TextStyle.Companion.Default",
+                )),
     )
 
-    private fun skipReason(e: ExtDecl, userModules: Set<String>): String? {
+    private fun skipReason(e: ExtDecl, userModules: Set<String>, userOwnedKeys: Set<String>): String? {
         if (userModules.any { m -> e.owner == m || e.owner.startsWith("$m.") }) {
             return "user KIR module (resolved in-VM)"
+        }
+        if (e.owner in userOwnedKeys) {
+            // the package does not have to match the module name (e.g. module `palette`,
+            // package `ui.palette`): every declaration a user dump declares resolves in-VM
+            return "user KIR decl (resolved in-VM)"
         }
         if (e.owner in intrinsicOwners) return "intrinsics tier"
         if (e.owner to e.name in nativeInline) return "nativeInline family (in-chain closures)"
@@ -361,6 +474,12 @@ object KodeeGlueGenerator {
             }
             val pbase = if (hasRecv) "b + 1" else "b"
 
+            // composable plumbing tail (composer, changed[, defaults mask]): dropped from the
+            // source-level call — the composer slot still drives the trampoline below
+            val tailLen = if (prop == null && e.kind == "fun" && !suspend) composableTailLen(e.params) else 0
+            val composable = tailLen > 0 ||
+                    (prop == null && e.kind == "fun" && !suspend && e.owner == COMPOSER && e.name == "cache")
+
             // call target pieces
             var target: String
             if (hasRecv) {
@@ -417,11 +536,15 @@ object KodeeGlueGenerator {
                     }
                     defaults.containsKey(i) -> {
                         // KMissing = konanc's (nop) default marker; null = an unresolvable
-                        // object ref (e.g. Dispatchers.Default with no object glue yet).
+                        // object ref (e.g. Dispatchers.Default with no object glue yet), and —
+                        // for COMPOSABLE callees — an elided default argument (the compose
+                        // plugin widens defaulted params to nullable).
                         // star=false: the synthesized default must SATISFY the declared type's
                         // inference (SnapshotMutationPolicy<*> leaves T dangling; <Any?> pins it).
+                        // Composable callees: the default fills the null, so the cast is non-null.
+                        val defaultCast = if (tailLen > 0) spell(p, star = false).removeSuffix("?") else spell(p, star = false)
                         slotArgs.add(
-                            "((if (f.slots[$pbase + $i] === kodee.vm.KMissing || f.slots[$pbase + $i] === null) ${defaults[i]} else f.slots[$pbase + $i]) as ${spell(p, star = false)})",
+                            "((if (f.slots[$pbase + $i] === kodee.vm.KMissing || f.slots[$pbase + $i] === null) ${defaults[i]} else f.slots[$pbase + $i]) as $defaultCast)",
                         )
                     }
                     p == "kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>" &&
@@ -433,6 +556,13 @@ object KodeeGlueGenerator {
                         // plain one.
                         needsCompose = true
                         slotArgs.add("((f.slots[$pbase + $i] as Any) as @Composable () -> Unit)")
+                    }
+                    composable && composableLambdaSpell(p) != null -> {
+                        // composable CONTENT lambda with a scope receiver (Column/Row/Box ...):
+                        // the KIR closure value crosses as the source-level composable-function
+                        // type; compose drives it with its own composer plumbing
+                        needsCompose = true
+                        slotArgs.add("((f.slots[$pbase + $i] as Any) as @Composable ${composableLambdaSpell(p)!!})")
                     }
                     else -> slotArgs.add("(f.slots[$pbase + $i] as ${spell(p)})")
                 }
@@ -471,24 +601,21 @@ object KodeeGlueGenerator {
                             "}\n",
                 )
             } else {
-                // COMPOSABLE library functions (LaunchedEffect, ComposeNode, cache, ...) cannot be
-                // invoked from plain code — and must not add groups of their own at the crossing.
-                // Trampoline (probe-validated): a @Composable lambda literal created OUTSIDE
-                // composable context is transformed by the plugin, then raw-invoked with
+                // COMPOSABLE library functions (LaunchedEffect, ComposeNode, cache, Column ...)
+                // cannot be invoked from plain code — and must not add groups of their own at the
+                // crossing. Trampoline (probe-validated): a @Composable lambda literal created
+                // OUTSIDE composable context is transformed by the plugin, then raw-invoked with
                 // (composer, 1) — the runtime's own invokeComposable convention. The literal's own
                 // transform computes the callee's $changed exactly like the golden.
-                val composable = prop == null && e.kind == "fun" && !suspend &&
-                        ((e.params.size >= 2 && e.params.takeLast(2) == composableTail) ||
-                                (e.owner == COMPOSER && e.name == "cache"))
                 if (composable) {
                     needsCompose = true
                     val callArgs: List<String>
                     val nReal: Int
                     val composerExpr: String
-                    if (e.params.size >= 2 && e.params.takeLast(2) == composableTail) {
-                        callArgs = slotArgs.dropLast(2)
-                        nReal = e.params.size - 2
-                        composerExpr = "(f.slots[$pbase + ${e.params.size - 2}] as $COMPOSER)"
+                    if (tailLen > 0) {
+                        callArgs = slotArgs.dropLast(tailLen)
+                        nReal = e.params.size - tailLen
+                        composerExpr = "(f.slots[$pbase + ${e.params.size - tailLen}] as $COMPOSER)"
                     } else { // composable EXTENSION on Composer: the receiver IS the composer
                         callArgs = slotArgs
                         nReal = e.params.size
@@ -597,14 +724,29 @@ object KodeeGlueGenerator {
             }
             n += 1
             val fid = n
-            val args = e.params.indices.joinToString(", ") { i -> "(f.slots[b + $i] as ${spell(e.params[i])})" }
             val guard = if (e.params.isNotEmpty()) {
                 "    if (kodee.native.ExtTable.hasMissing(f, b, n)) return kodee.native.ExtTable.GlueDeclined\n"
             } else ""
-            wrappers.add(
-                "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
-                        guard + "    return ${spell(e.owner)}($args)\n}\n",
-            )
+            val template = builtinCtorWrappers[k]
+            if (template != null) {
+                var expr: String = template
+                val preStmts = ArrayList<String>()
+                for (i in e.params.indices) {
+                    preStmts.add("    val s$i = f.slots[b + $i]")
+                    expr = expr.replace("{S:$i}", "s$i")
+                }
+                wrappers.add(
+                    "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                            preStmts.joinToString("") { it + "\n" } + guard +
+                            "    return $expr\n}\n",
+                )
+            } else {
+                val args = e.params.indices.joinToString(", ") { i -> "(f.slots[b + $i] as ${spell(e.params[i])})" }
+                wrappers.add(
+                    "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
+                            guard + "    return ${spell(e.owner)}($args)\n}\n",
+                )
+            }
             regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
         }
 
@@ -616,12 +758,12 @@ object KodeeGlueGenerator {
             regs.add("        ExtTable.regGenObj(\"$fq\") { $fq }")
         }
 
-        fun generate(exts: List<ExtDecl>, userModules: Set<String>) {
+        fun generate(exts: List<ExtDecl>, userModules: Set<String>, userOwnedKeys: Set<String>) {
             val seen = HashSet<String>()
             for (e in exts) {
                 val k = key(e)
                 if (!seen.add(k)) continue
-                val r = skipReason(e, userModules)
+                val r = skipReason(e, userModules, userOwnedKeys)
                 if (r != null) {
                     skipped.add(k to r)
                     continue
@@ -691,12 +833,15 @@ object KodeeGlueGenerator {
 
     /**
      * Generates the glue text for the union of the given KIR dumps. `userModules` are hot-reloadable
-     * KIR app modules: their decls are resolved in the VM, so no glue is generated for them.
+     * KIR app modules: their decls are resolved in the VM, so no glue is generated for them —
+     * keyed by module name AND by the declaration keys their dumps declare (the package does
+     * not have to match the module name).
      */
     fun generate(inputs: List<Path>, userModules: Set<String>): Result {
         val gen = Gen()
+        val userOwnedKeys = declaredKeysOf(inputs.filter { path -> path.nameWithoutExtension in userModules })
         val exts = inputs.flatMap { parseExts(it) }
-        gen.generate(exts, userModules)
+        gen.generate(exts, userModules, userOwnedKeys)
         return Result(glue = gen.render(), wrapperCount = gen.n, skipped = gen.skipped.toList())
     }
 }
