@@ -117,6 +117,9 @@ object HotDaemonManager {
     private fun spawn(plan: KoderHotRunPlan) {
         Files.createDirectories(plan.multiDaemonDir)
         plan.multiDaemonDir.resolve("launch.fingerprint").toFile().writeText(plan.multiDaemonFingerprint())
+        // start the log CLEAN: an appended log would carry the previous generation's
+        // failures, and diagnostics printed from its tail would report stale errors
+        Files.deleteIfExists(plan.multiDaemonLogFile)
         // the descriptor is written as part of building the daemon command
         startLongLivedProcess(
             command = daemonCommand(plan),

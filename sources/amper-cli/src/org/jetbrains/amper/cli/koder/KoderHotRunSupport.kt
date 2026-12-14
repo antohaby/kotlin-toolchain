@@ -7,18 +7,21 @@ package org.jetbrains.amper.cli.koder
 import org.jetbrains.amper.cli.context.ProjectCliContext
 import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.cli.withBackend
+import org.jetbrains.amper.compilation.ResolvedCompilerPlugin
 import org.jetbrains.amper.compilation.SCompilerPluginConfig
 import org.jetbrains.amper.compilation.compilerPluginConfigs
 import org.jetbrains.amper.frontend.AmperModule
 import org.jetbrains.amper.frontend.LocalModuleDependency
 import org.jetbrains.amper.frontend.Model
 import org.jetbrains.amper.frontend.Platform
+import org.jetbrains.amper.frontend.jvmSettings
 import org.jetbrains.amper.jvm.getDefaultJdkInCommand
 import org.jetbrains.amper.koder.HotDaemonClient
 import org.jetbrains.amper.koder.HotDaemonManager
 import org.jetbrains.amper.koder.HotReloadEventWatcher
 import org.jetbrains.amper.koder.KoderHotRunPlan
 import org.jetbrains.amper.koder.KoderModulePlan
+import org.jetbrains.amper.koder.KoderPluginOption
 import org.jetbrains.amper.processes.ProcessInput
 import org.jetbrains.amper.processes.output.ProcessOutputMode
 import org.jetbrains.amper.tasks.AllRunSettings
@@ -115,22 +118,19 @@ internal object KoderHotRun {
             .filter { !it.isTest }
             .associateBy { it.module }
 
-        // the plugin jar is the same for every module that applies the plugin
-        val koderPluginJar = results.values
+        // every compiler plugin the hot modules apply, as resolved by the task graph. The
+        // daemon recompiles units with the module's FULL plugin set — not just the koder
+        // dumper — because other plugins change the IR first: with Compose enabled, the
+        // compose transform must run before the koder plugin dumps the module, or the
+        // KIR artifact carries untransformed composables the runtime cannot invoke.
+        val resolvedPlugins = results.values
             .filterIsInstance<DownloadCompilerPluginsTask.Result>()
             .flatMap { it.plugins }
-            .firstOrNull { it.config.id == KODER_COMPILER_PLUGIN_ID }
-            ?.classpath
-            ?: userReadableError(
-                "The modules of this run apply the '$KODER_COMPILER_PLUGIN_ID' compiler plugin, but its jar " +
-                        "was not resolved by the task graph.",
-            )
 
         val hotCompiler = resolveHotCompiler(cliContext)
         val hotModuleNames = hotModules.mapTo(hashSetOf()) { it.userReadableName }
 
         val modulePlans = hotModules.map { hotModule ->
-            val config = koderPluginConfigOf(hotModule)
             val runtimeClasspath = runtimeClasspathByModule[hotModule]?.jvmRuntimeClasspath
                 ?: userReadableError("No runtime classpath resolved for '${hotModule.userReadableName}'")
             val dependsOn = hotModule.fragments
@@ -139,7 +139,7 @@ internal object KoderHotRun {
                 .map { it.module.userReadableName }
                 .filter { it in hotModuleNames }
                 .distinct()
-            modulePlan(hotModule, config, koderPluginJar, runtimeClasspath, cliContext, dependsOn)
+            modulePlan(hotModule, resolvedPlugins, runtimeClasspath, cliContext, dependsOn)
         }
 
         val appClasspath = modulePlans.last().compileClasspath
@@ -198,13 +198,19 @@ internal object KoderHotRun {
     /** One module's piece of the plan: sources, classpath, plugin wiring, artifact, daemon dir. */
     private fun modulePlan(
         module: AmperModule,
-        config: SCompilerPluginConfig?,
-        pluginClasspath: List<Path>,
+        resolvedPlugins: List<ResolvedCompilerPlugin>,
         runtimeClasspath: List<Path>,
         cliContext: ProjectCliContext,
         dependsOn: List<String>,
     ): KoderModulePlan {
-        if (config == null) userReadableError(moduleDoesNotApplyPluginMessage(module))
+        // The module's plugins in its config order — the same order the cold compile
+        // passes them as -Xplugin (settings-driven plugins like Compose come first,
+        // user-declared plugins after), so the koder dumper sees post-transform IR.
+        val configs = module.fragments
+            .filter { !it.isTest }
+            .flatMap { it.compilerPluginConfigs() }
+        val config = configs.firstOrNull { it.id == KODER_COMPILER_PLUGIN_ID }
+            ?: userReadableError(moduleDoesNotApplyPluginMessage(module))
         // plugin options may be relative to the project root; the daemon always gets absolute paths
         val outputDirOption = config.options.firstOrNull { it.name == "output-dir" }?.value
             ?: userReadableError(
@@ -213,6 +219,18 @@ internal object KoderHotRun {
             )
         val kirOutputDir = cliContext.projectRoot.path.resolve(outputDirOption).normalize()
         val sanitizedModuleName = module.userReadableName.replace(Regex("[^A-Za-z00-9_+-]"), "")
+
+        // Every plugin jar rides the daemon's unit plugin classpath, exactly like in
+        // the cold compile; a plugin with no resolved jar is a hard error (a silently
+        // missing IR transform changes what the KIR artifact means).
+        val pluginClasspath = configs.flatMap { moduleConfig ->
+            val resolved = resolvedPlugins.firstOrNull { it.config.id == moduleConfig.id }
+                ?: userReadableError(
+                    "The compiler plugin '${moduleConfig.id}' of '${module.userReadableName}' was not " +
+                            "resolved by the task graph.",
+                )
+            resolved.classpath
+        }.distinct()
 
         // The daemon compiles the module's sources; the app runs them as KIR — neither
         // needs this module's own jar, and a stale own-jar on the compile classpath
@@ -229,10 +247,16 @@ internal object KoderHotRun {
             sourceRoots = sourceRoots,
             compileClasspath = dependencyClasspath,
             pluginClasspath = pluginClasspath,
-            pluginOptions = config.options.associate { option -> option.name to option.value },
+            pluginOptions = configs.flatMap { moduleConfig ->
+                moduleConfig.options.map { KoderPluginOption(moduleConfig.id, it.name, it.value) }
+            },
             kirArtifact = kirOutputDir.resolve("$sanitizedModuleName.kir"),
             daemonDir = cliContext.buildOutputRoot.path.resolve("koder-hot/${module.userReadableName}"),
             dependsOnModules = dependsOn,
+            // the daemon's units must compile at the module's JVM release: compose-style
+            // libraries are full of inline functions, and inlining bytecode built with a
+            // newer JVM target into a lower-target unit fails the compile
+            jvmTarget = module.jvmSettings.let { it.release ?: it.jdk.version },
         )
     }
 

@@ -41,14 +41,16 @@ internal object HotProjectDescriptor {
                     module.sourceRoots.forEach { add(it.absolutePathString()) }
                     add("-module-name")
                     add(module.moduleName)
+                    add("-jvm-target")
+                    add(module.jvmTarget.toString())
                     unitClasspath(module).takeIf { it.isNotEmpty() }?.let { classpath ->
                         add("-cp")
                         add(classpath.joinToString(classpathSeparator) { it.absolutePathString() })
                     }
                     module.pluginClasspath.forEach { add("-Xplugin=${it.absolutePathString()}") }
-                    module.pluginOptions.toSortedMap().forEach { option ->
+                    module.pluginOptions.sortedWith(compareBy({ it.pluginId }, { it.name })).forEach { option ->
                         add("-P")
-                        add("plugin:koder:${option.key}=${option.value}")
+                        add("plugin:${option.pluginId}:${option.name}=${option.value}")
                     }
                 },
                 "dependsOn" to module.dependsOnModules,

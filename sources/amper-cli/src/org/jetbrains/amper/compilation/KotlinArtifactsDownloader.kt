@@ -7,6 +7,7 @@ package org.jetbrains.amper.compilation
 import org.jetbrains.amper.CliReportingMavenResolver
 import org.jetbrains.amper.core.AmperUserCacheRoot
 import org.jetbrains.amper.dependency.resolution.MavenCoordinates
+import org.jetbrains.amper.dependency.resolution.MavenLocal
 import org.jetbrains.amper.dependency.resolution.MavenRepository
 import org.jetbrains.amper.dependency.resolution.Repository
 import org.jetbrains.amper.dependency.resolution.ResolutionPlatform
@@ -83,6 +84,11 @@ internal class KotlinArtifactsDownloader(
         artifactId: String,
         version: String,
         repositories: List<Repository> = listOf(
+            // mavenLocal first: a locally installed snapshot compiler (e.g. the 2.5.x
+            // SNAPSHOT line the KoDeR hot compiler daemon runs on) is not published to
+            // any remote repository, so projects aligned with it can only resolve from
+            // the local repository. Released versions are simply absent there.
+            MavenLocal,
             MavenRepository.MavenCentral,
             KotlinBootstrap,
         ),

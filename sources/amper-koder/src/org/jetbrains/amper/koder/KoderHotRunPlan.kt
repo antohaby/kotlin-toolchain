@@ -24,16 +24,23 @@ data class KoderModulePlan(
     val sourceRoots: List<Path>,
     /** Classpath for the daemon's compiles — must mirror a plain `./kotlin build` compile classpath. */
     val compileClasspath: List<Path>,
-    /** Compiler plugin jars to pass as `-Xplugin=` (the KoDeR KIR dumper). */
+    /**
+     * Compiler plugin jars to pass as `-Xplugin=`, in the module's config order. The
+     * KoDeR KIR dumper must come last: IrGenerationExtensions run in plugin-classpath
+     * order, and with e.g. Compose the compose plugin has to transform the module
+     * before the koder plugin dumps it, or the KIR artifact is pre-transform.
+     */
     val pluginClasspath: List<Path>,
-    /** Plugin options passed as `-P plugin:koder:<name>=<value>`. */
-    val pluginOptions: Map<String, String>,
+    /** Plugin options passed as `-P plugin:<pluginId>:<name>=<value>`, for every configured plugin. */
+    val pluginOptions: List<KoderPluginOption>,
     /** The KIR artifact the KoDeR VM loads: `<output-dir>/<moduleName>.kir`. */
     val kirArtifact: Path,
     /** Per-module daemon state directory (control handshake, status, log). */
     val daemonDir: Path,
     /** Names of the hot modules this module depends on — the multi-unit descriptor's edges. */
     val dependsOnModules: List<String> = emptyList(),
+    /** The module's JVM release, passed to the daemon as `-jvm-target` (inline calls into newer bytecode fail otherwise). */
+    val jvmTarget: Int,
 ) {
     val controlFile: Path get() = daemonDir.resolve("control.json")
     val statusFile: Path get() = daemonDir.resolve("status.json")
@@ -49,7 +56,10 @@ data class KoderModulePlan(
         sourceRoots.forEach { append(it.absolutePathString()).append('\n') }
         compileClasspath.forEach { append(it.absolutePathString()).append('\n') }
         pluginClasspath.forEach { append(it.absolutePathString()).append('\n') }
-        pluginOptions.toSortedMap().forEach { entry -> append(entry.key).append('=').append(entry.value).append('\n') }
+        pluginOptions.sortedWith(compareBy({ it.pluginId }, { it.name })).forEach {
+            append(it.pluginId).append(':').append(it.name).append('=').append(it.value).append('\n')
+        }
+        append("jvm-target=").append(jvmTarget).append('\n')
         append(hotJar.absolutePathString()).append('\n')
     }
 }
@@ -109,3 +119,14 @@ data class KoderHotRunPlan(
         }
     }
 }
+
+/**
+ * One option of one compiler plugin of a hot module, as the daemon must receive it:
+ * `-P plugin:<pluginId>:<name>=<value>`. The plugin id disambiguates when a module
+ * applies several plugins (e.g. Compose plus the KoDeR dumper).
+ */
+data class KoderPluginOption(
+    val pluginId: String,
+    val name: String,
+    val value: String,
+)
