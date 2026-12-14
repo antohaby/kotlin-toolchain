@@ -224,6 +224,22 @@ object KodeeGlueGenerator {
                 "(({S:1} as Any) as (androidx.compose.runtime.Updater<kotlin.Any>.() -> kotlin.Unit)))",
     )
 
+    /**
+     * The DrawScope draw-family `size` default: compose declares it as
+     * `this.size.offsetSize(topLeft)` — the canvas bounds REMAINING from topLeft. All the
+     * draw* entries in the defaults table take the receiver at `b + 0` and topLeft at
+     * param index 1 (`b + 1 + 1`); topLeft itself may be elided (its own Zero default).
+     * Size.Unspecified would be a NaN size — a SILENT no-op, which is how a fully-defaulted
+     * background drawRect turns into "no background at all".
+     */
+    private fun drawSizeDefault(): String {
+        val topLeft = "((if (f.slots[b + 1 + 1] === kodee.vm.KMissing || f.slots[b + 1 + 1] === null) " +
+                "androidx.compose.ui.geometry.Offset.Companion.Zero else f.slots[b + 1 + 1]) " +
+                "as androidx.compose.ui.geometry.Offset)"
+        val size = "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).size"
+        return "androidx.compose.ui.geometry.Size($size.width - $topLeft.x, $size.height - $topLeft.y)"
+    }
+
     /** Which ext params (positions) are COMPOSABLE-LAMBDA values (the ComposableFunctionN marker). */
     private val composableLambdaParams = mapOf(
         "androidx.compose.runtime.Composition::setContent(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
@@ -439,20 +455,14 @@ object KodeeGlueGenerator {
                     3 to "androidx.compose.ui.graphics.TileMode.Companion.Clamp",
                 )),
         // DrawScope drawing functions: alpha/style/colorFilter/blendMode (and the geometry
-        // defaults) are elided at almost every call site
-        "androidx.compose.ui.graphics.drawscope.DrawScope::drawCircle(androidx.compose.ui.graphics.Brush,kotlin.Float,androidx.compose.ui.geometry.Offset,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
-                BuiltinDefaults(defaults = mapOf(
-                    1 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).size.minDimension / 2",
-                    2 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).center",
-                    3 to "1.0f",
-                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
-                    5 to "null",
-                    6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
-                )),
+        // defaults) are elided at almost every call site. The `size` default is compose's
+        // `this.size.offsetSize(topLeft)` — the remaining canvas bounds from topLeft — NOT
+        // Size.Unspecified: a NaN size is a SILENT no-op (the full-canvas background rect is
+        // exactly such a call site).
         "androidx.compose.ui.graphics.drawscope.DrawScope::drawOval(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
-                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    2 to drawSizeDefault(),
                     3 to "1.0f",
                     4 to "androidx.compose.ui.graphics.drawscope.Fill",
                     5 to "null",
@@ -461,7 +471,7 @@ object KodeeGlueGenerator {
         "androidx.compose.ui.graphics.drawscope.DrawScope::drawRect(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
-                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    2 to drawSizeDefault(),
                     3 to "1.0f",
                     4 to "androidx.compose.ui.graphics.drawscope.Fill",
                     5 to "null",
@@ -470,7 +480,7 @@ object KodeeGlueGenerator {
         "androidx.compose.ui.graphics.drawscope.DrawScope::drawRoundRect(androidx.compose.ui.graphics.Brush,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,androidx.compose.ui.geometry.CornerRadius,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
-                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    2 to drawSizeDefault(),
                     3 to "androidx.compose.ui.geometry.CornerRadius.Companion.Zero",
                     4 to "1.0f",
                     5 to "androidx.compose.ui.graphics.drawscope.Fill",
@@ -480,12 +490,21 @@ object KodeeGlueGenerator {
         "androidx.compose.ui.graphics.drawscope.DrawScope::drawRoundRect(androidx.compose.ui.graphics.Color,androidx.compose.ui.geometry.Offset,androidx.compose.ui.geometry.Size,androidx.compose.ui.geometry.CornerRadius,androidx.compose.ui.graphics.drawscope.DrawStyle,kotlin.Float,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.geometry.Offset.Companion.Zero",
-                    2 to "androidx.compose.ui.geometry.Size.Companion.Unspecified",
+                    2 to drawSizeDefault(),
                     3 to "androidx.compose.ui.geometry.CornerRadius.Companion.Zero",
                     4 to "androidx.compose.ui.graphics.drawscope.Fill",
                     5 to "1.0f",
                     6 to "null",
                     7 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawCircle(androidx.compose.ui.graphics.Brush,kotlin.Float,androidx.compose.ui.geometry.Offset,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    1 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).size.minDimension / 2",
+                    2 to "(f.slots[b + 0] as androidx.compose.ui.graphics.drawscope.DrawScope).center",
+                    3 to "1.0f",
+                    4 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    5 to "null",
+                    6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
                 )),
         // ---- defaulted CONSTRUCTORS: the TextStyle constructor takes 24 params, 20 of them
         // defaulted; the dump spells the nullable ones nullable — casting a KMissing object to

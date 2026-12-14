@@ -83,6 +83,23 @@ class KodeeGlueGeneratorTest {
     }
 
     @Test
+    fun `draw-family size default is the receiver-relative remainder, not Unspecified`() {
+        // compose declares DrawScope.drawRect's `size` default as `this.size.offsetSize(topLeft)`
+        // — the canvas bounds REMAINING from topLeft. The generator used to emit
+        // Size.Companion.Unspecified, a NaN size that makes the draw a SILENT no-op — a fully
+        // defaulted background drawRect (the hotui aurora bg) then painted nothing at all.
+        val appDump = Path("testResources/kir/drawscope-size-defaults/app.kir")
+
+        val result = KodeeGlueGenerator.generate(listOf(appDump), userModules = setOf("app"))
+
+        assertTrue("ExtTable.regGen(\"androidx.compose.ui.graphics.drawscope.DrawScope::drawRect(" in result.glue)
+        // the size default derives from the receiver's size minus topLeft
+        assertTrue(").size.width - " in result.glue)
+        assertTrue(").size.height - " in result.glue)
+        assertTrue("androidx.compose.ui.geometry.Size.Companion.Unspecified" !in result.glue)
+    }
+
+    @Test
     fun `empty inputs emit an empty stub glue`() {
         val result = KodeeGlueGenerator.generate(inputs = emptyList(), userModules = emptySet())
         assertEquals(0, result.wrapperCount)
