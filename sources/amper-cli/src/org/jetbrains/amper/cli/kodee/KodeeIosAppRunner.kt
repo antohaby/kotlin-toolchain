@@ -116,6 +116,8 @@ internal object KodeeIosAppRunner {
             <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
             <key>MinimumOSVersion</key><string>15.0</string>
             <key>UILaunchScreen</key><dict/>
+            <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+            <key>UIApplicationSupportsIndirectInputEvents</key><true/>
         </dict>
         </plist>
     """.trimIndent()
