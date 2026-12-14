@@ -85,7 +85,7 @@ internal class KotlinArtifactsDownloader(
         version: String,
         repositories: List<Repository> = listOf(
             // mavenLocal first: a locally installed snapshot compiler (e.g. the 2.5.x
-            // SNAPSHOT line the KoDeR hot compiler daemon runs on) is not published to
+            // SNAPSHOT line the KoDeE hot compiler daemon runs on) is not published to
             // any remote repository, so projects aligned with it can only resolve from
             // the local repository. Released versions are simply absent there.
             MavenLocal,

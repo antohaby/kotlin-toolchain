@@ -1,0 +1,20 @@
+product: jvm/lib
+
+apply:
+  - //sources/common.module-template.yaml
+  - //sources/can-have-pre-release-flags.module-template.yaml
+
+description: |
+  KoDeE VM integration for the Kotlin Toolchain: manages the resident hot compiler
+  daemon pool (one daemon per module, sessions stay hot across CLI invocations),
+  talks to the daemon's HTTP control API, and exposes the KoDeE application control
+  surface as MCP tools for AI agents.
+
+dependencies:
+  - //sources/libraries/async-processes: exported
+  - $libs.kotlinx.coroutines.core
+  - $libs.tinylog.impl
+
+test-dependencies:
+  - //sources/test-base
+  - $libs.junit.jupiter.params

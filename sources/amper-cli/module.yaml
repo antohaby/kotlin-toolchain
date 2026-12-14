@@ -19,7 +19,7 @@ dependencies:
   - //sources/amper-events
   - //sources/analytics/amper-fus-analytics
   - //sources/amper-jdk-provisioning
-  - //sources/amper-koder
+  - //sources/amper-kodee
   - //sources/amper-junit-event-protocol
   - //sources/amper-kotlin-native
   - //sources/amper-maven-converter

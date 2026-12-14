@@ -41,7 +41,7 @@ class KotlinNativeCompiler(
 
     private val compilerWorkingDir: Path
         get() = kotlin.io.path.Path("").absolute() // inherit the CLI's working directory: relative paths in
-                                                   // compiler and plugin options (e.g. the KoDeR plugin's
+                                                   // compiler and plugin options (e.g. the KoDeE plugin's
                                                    // output-dir) then resolve the same way as in JVM
                                                    // compilations — against the project root
 

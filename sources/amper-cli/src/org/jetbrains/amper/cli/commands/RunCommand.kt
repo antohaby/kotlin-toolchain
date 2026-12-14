@@ -42,8 +42,8 @@ import org.jetbrains.amper.cli.terminal.promptModuleSelection
 import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.cli.withBackend
 import org.jetbrains.amper.cli.withBackendWithoutWidget
-import org.jetbrains.amper.cli.koder.KoderHotRun
-import org.jetbrains.amper.cli.koder.KoderNativeHotRun
+import org.jetbrains.amper.cli.kodee.KodeeHotRun
+import org.jetbrains.amper.cli.kodee.KodeeNativeHotRun
 import org.jetbrains.amper.compose.reload.HotReloadDelegate
 import org.jetbrains.amper.compose.reload.HotReloadLoop
 import org.jetbrains.amper.events.sink.GlobalEventSink
@@ -157,24 +157,24 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
 
     // TODO: Introduce "no filesystem watching" opt-out for compose hot reload as IDE can do it itself?
 
-    private val koder by option(
-        "--koder",
+    private val kodee by option(
+        "--kodee",
         help = """
-            Run the application under the KoDeR VM with a resident hot compiler session.
+            Run the application under the KoDeE VM with a resident hot compiler session.
 
-            The module must apply the 'koder' compiler plugin (it runs as KIR inside the VM).
+            The module must apply the 'kodee' compiler plugin (it runs as KIR inside the VM).
             A hot compiler daemon is started (or reused, keeping the compiler session warm across
             invocations) and every saved source change is recompiled in ~0.1-0.3 s and pushed
             straight into the running application — no restart needed.
-            The KoDeR web console + REST control API is available on --koder-port (default 8090).
+            The KoDeE web console + REST control API is available on --kodee-port (default 8090).
             The Kotlin compiler repo with the compiler/hot module must be available
             (KOTLIN_REPO env var, or a sibling 'kotlin' directory of the project).
         """.trimIndent(),
     ).flag()
 
-    private val koderConsolePort by option(
-        "--koder-port",
-        help = "The port for the KoDeR web console and REST control API of the running application.",
+    private val kodeeConsolePort by option(
+        "--kodee-port",
+        help = "The port for the KoDeE web console and REST control API of the running application.",
     ).int()
 
     private val port by option(
@@ -233,14 +233,14 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
         val model = cliContext.preparePluginsAndReadModel()
         val target = model.selectRunTarget()
 
-        if (koder) {
+        if (kodee) {
             when {
                 target.platform == Platform.JVM -> coroutineScope {
-                    KoderHotRun.run(
+                    KodeeHotRun.run(
                         cliContext = cliContext,
                         model = model,
                         module = target.module,
-                        consolePort = koderConsolePort ?: KoderHotRun.DEFAULT_CONSOLE_PORT,
+                        consolePort = kodeeConsolePort ?: KodeeHotRun.DEFAULT_CONSOLE_PORT,
                         userJvmArgs = jvmArgs,
                         workingDir = workingDir,
                         programArgs = programArguments,
@@ -248,7 +248,7 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
                 }
 
                 target.platform.isLeaf && target.platform.isDescendantOf(Platform.NATIVE) -> coroutineScope {
-                    KoderNativeHotRun.run(
+                    KodeeNativeHotRun.run(
                         cliContext = cliContext,
                         model = model,
                         module = target.module,
@@ -258,7 +258,7 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
                 }
 
                 else -> userReadableError(
-                    "KoDeR mode supports the JVM and native leaf platforms, but the run target is '${target.platform.pretty}'",
+                    "KoDeE mode supports the JVM and native leaf platforms, but the run target is '${target.platform.pretty}'",
                 )
             }
             return
