@@ -1,0 +1,11 @@
+(kir "1.0" module="app")
+(file #48 path="Main.kt")
+(ext id=100000 kind=fun owner="infra" name="runApp" params=[kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>] ret="kotlin.Unit" flags=[])
+(ext id=100001 kind=fun owner="infra" name="createRootViewController" params=[kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>] ret="platform.UIKit.UIViewController" flags=[])
+(fun #10 key="app.main" name="main" ret="kotlin.Unit" flags=[]
+  (body #11
+    (call kind=static @100000
+      (const null)
+    )
+  )
+)

@@ -228,8 +228,10 @@ object KodeeGlueGenerator {
     private val composableLambdaParams = mapOf(
         "androidx.compose.runtime.Composition::setContent(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
         // a project's static shell can take a @Composable root too (plain function, no
-        // composer tail of its own)
+        // composer tail of its own): the kodee entry (the KIR main drives the runloop
+        // through it) and the plain entry (Swift's @main hosts the returned view controller)
         "infra::runApp(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
+        "infra::createRootViewController(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)" to setOf(0),
     )
 
     /** `kotlin.coroutines.SuspendFunctionN<...>` -> N (declared params), else null. */

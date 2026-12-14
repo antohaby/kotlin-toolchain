@@ -64,6 +64,25 @@ class KodeeGlueGeneratorTest {
     }
 
     @Test
+    fun `static shell composable roots get the composable-lambda spell`() {
+        // The static infra shell takes the app's composable ROOT as a zero-arg composable lambda
+        // (kotlin.Function2<Composer, Int, Unit>). That shape cannot be identified from the type
+        // spell alone (plain (Composer, Int) -> Unit params exist too), so the shell's entry
+        // points are allowlisted: the wrapper must cast the KIR closure to
+        // `@Composable () -> Unit` — the shell's ComposableFunction0<Unit> parameter — never to
+        // the raw Function2 spell, which does not even compile against that signature.
+        val appDump = Path("testResources/kir/static-shell-roots/app.kir")
+
+        val result = KodeeGlueGenerator.generate(listOf(appDump), userModules = setOf("app"))
+
+        for (key in listOf("infra::runApp(", "infra::createRootViewController(")) {
+            assertTrue("ExtTable.regGen(\"$key" in result.glue, "expected a wrapper for $key")
+        }
+        assertTrue("(f.slots[b + 0] as Any) as @Composable () -> Unit" in result.glue)
+        assertTrue("as kotlin.Function2<androidx.compose.runtime.Composer, Int, Unit>" !in result.glue)
+    }
+
+    @Test
     fun `empty inputs emit an empty stub glue`() {
         val result = KodeeGlueGenerator.generate(inputs = emptyList(), userModules = emptySet())
         assertEquals(0, result.wrapperCount)
