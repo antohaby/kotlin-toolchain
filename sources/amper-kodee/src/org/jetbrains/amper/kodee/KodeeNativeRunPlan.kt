@@ -243,9 +243,10 @@ data class KodeeNativeRunPlan(
     /**
      * The REST console sources (`src-console/`, the ktor-based JVM-console twin): compiled
      * into every VM binary the toolchain links — they are part of [binaryFingerprint] and of
-     * the konanc source list. Kept OUTSIDE `src/` on purpose: the corpus and sample builds
-     * compile the plain tree only, so the console (and its ktor klibs) stay a toolchain-flow
-     * concern (see kodee-native/tools/fetch-ktor-klibs.sh).
+     * the konanc source list. Kept OUTSIDE `src/` (a separate source root, not a module
+     * split) so the common `src` tree stays console-free; kodee-native's build.sh compiles
+     * them too (the corpus VM never STARTS the console, but KnMain's import must resolve —
+     * see kodee-native/tools/fetch-ktor-klibs.sh for the shared klib cache).
      */
     fun consoleSources(): List<Path> = kodeeNativeRepo.resolve("src-console")
         .toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() }

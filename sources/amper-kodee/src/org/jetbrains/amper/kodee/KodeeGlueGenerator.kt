@@ -48,6 +48,14 @@ object KodeeGlueGenerator {
         val recv: String?,
         val flags: Set<String>,
         val static: Boolean,
+        /**
+         * Default parameter expressions serialized in the ext line as indexed children
+         * (`(default i <flat-expr>)` — emitted by the dumper when it can materialize the
+         * declaration's default bodies; see kodee-native/docs/BACKLOG.md). The generator
+         * does not consume them yet (payloads still lazy-stub on the plugin path) — the
+         * field keeps the parser forward-compatible with the enriched ext descriptor.
+         */
+        val defaults: Map<Int, String> = emptyMap(),
     )
 
     /** A hand-written default-argument table entry (see [builtinDefaults]). */
@@ -64,11 +72,20 @@ object KodeeGlueGenerator {
         val wrapperCount: Int,
         /** key -> human-readable skip reason, for review. */
         val skipped: List<Pair<String, String>>,
+        /**
+         * Every `ExtTable.regGen` key of the emitted glue — the external FUNCTION/CTOR
+         * symbols the generated tier serves. This is the machine-readable symbol surface
+         * of a VM binary built from this glue: the hot-push gate diffs fresh dumps against
+         * the linked binary's set to catch externals the binary cannot resolve yet.
+         */
+        val regGenKeys: List<String>,
+        /** Every `ExtTable.regGenObj` owner (library OBJECT references) ditto — an object
+         *  reference missing from the binary fails at runtime even less loudly than a fun. */
+        val regGenObjKeys: List<String>,
     )
 
     // ---------------------------------------------------------------- ext parsing
 
-    private val EXT_RE = Regex("""^\(ext\s+(.*)\)\s*$""", RegexOption.MULTILINE)
     private val ATTR_KEY_RE_CACHE = HashMap<String, Regex>()
 
     private fun attrKeyRe(key: String): Regex = ATTR_KEY_RE_CACHE.getOrPut(key) {
@@ -115,29 +132,134 @@ object KodeeGlueGenerator {
         }
     }
 
-    private fun parseExts(path: Path): List<ExtDecl> = EXT_RE.findAll(path.readText()).map { m ->
-        val body = m.groups[1]!!.value
-        val params = ArrayList(splitParams(grabAttr(body, "params") ?: ""))
-        var varargIndex: Int? = null
-        for (i in params.indices) {
-            if (params[i].endsWith("...")) {
-                params[i] = params[i].dropLast(3)
-                varargIndex = i
+    /**
+     * Parse the ext forms of a dump. Ext lines can be MULTI-LINE: the dumper serializes a
+     * declaration's default parameter expressions as indexed `(default i <flat-expr>)`
+     * children (see kodee-native/docs/BACKLOG.md), which puts the form's closing paren on
+     * its own line — so the scan is paren-balanced and quote-aware, not a per-line regex.
+     */
+    private fun parseExts(path: Path): List<ExtDecl> {
+        val text = path.readText()
+        val result = ArrayList<ExtDecl>()
+        var idx = 0
+        while (true) {
+            val start = text.indexOf("(ext ", idx)
+            if (start < 0) break
+            val end = matchingParen(text, start) ?: break
+            val body = text.substring(start + 5, end) // after "(ext "
+            val params = ArrayList(splitParams(grabAttr(body, "params") ?: ""))
+            var varargIndex: Int? = null
+            for (i in params.indices) {
+                if (params[i].endsWith("...")) {
+                    params[i] = params[i].dropLast(3)
+                    varargIndex = i
+                }
+            }
+            result.add(ExtDecl(
+                id = grabAttr(body, "id"),
+                kind = grabAttr(body, "kind") ?: "",
+                owner = grabAttr(body, "owner") ?: grabAttr(body, "fq") ?: "",
+                name = grabAttr(body, "name") ?: "",
+                params = params,
+                varargIndex = varargIndex,
+                ret = grabAttr(body, "ret") ?: "",
+                recv = grabAttr(body, "recv"),
+                flags = splitParams(grabAttr(body, "flags") ?: "").toSet(),
+                static = grabAttr(body, "static") == "true",
+                defaults = parseExtDefaults(body),
+            ))
+            idx = end + 1
+        }
+        return result
+    }
+
+    /** `(default i <flat-expr>)` children of an ext body -> param index -> flat expr. */
+    private fun parseExtDefaults(body: String): Map<Int, String> {
+        val defaults = HashMap<Int, String>()
+        var idx = 0
+        while (true) {
+            val start = body.indexOf("(default ", idx)
+            if (start < 0) break
+            val end = matchingParen(body, start) ?: break
+            val content = body.substring(start + 9, end) // after "(default "
+            val space = content.indexOf(' ')
+            if (space > 0) {
+                val paramIndex = content.substring(0, space).toIntOrNull()
+                if (paramIndex != null) defaults[paramIndex] = content.substring(space + 1)
+            }
+            idx = end + 1
+        }
+        return defaults
+    }
+
+    /** A flat single-line KIR form: `(tag token...)` — for default-expression rendering. */
+    private data class FlatForm(val tag: String, val tokens: List<String>)
+
+    /** Parse a flat form; the parens must balance over exactly the whole text. */
+    private fun parseFlatForm(text: String): FlatForm? {
+        val s = text.trim()
+        if (!s.startsWith("(")) return null
+        val end = matchingParen(s, 0) ?: return null
+        if (end != s.length - 1) return null
+        val inner = s.substring(1, s.length - 1)
+        val tokens = ArrayList<String>()
+        var i = 0
+        while (i < inner.length) {
+            when (inner[i]) {
+                ' ' -> i++
+                '(' -> {
+                    val e = matchingParen(inner, i) ?: return null
+                    tokens.add(inner.substring(i, e + 1))
+                    i = e + 1
+                }
+                '"' -> {
+                    var j = i + 1
+                    while (j < inner.length) {
+                        if (inner[j] == '\\') j++ else if (inner[j] == '"') break
+                        j++
+                    }
+                    if (j >= inner.length) return null
+                    tokens.add(inner.substring(i, j + 1))
+                    i = j + 1
+                }
+                else -> {
+                    var j = i
+                    while (j < inner.length && inner[j] != ' ' && inner[j] != '(') j++
+                    tokens.add(inner.substring(i, j))
+                    i = j
+                }
             }
         }
-        ExtDecl(
-            id = grabAttr(body, "id"),
-            kind = grabAttr(body, "kind") ?: "",
-            owner = grabAttr(body, "owner") ?: grabAttr(body, "fq") ?: "",
-            name = grabAttr(body, "name") ?: "",
-            params = params,
-            varargIndex = varargIndex,
-            ret = grabAttr(body, "ret") ?: "",
-            recv = grabAttr(body, "recv"),
-            flags = splitParams(grabAttr(body, "flags") ?: "").toSet(),
-            static = grabAttr(body, "static") == "true",
-        )
-    }.toList()
+        val tag = tokens.removeAt(0)
+        return FlatForm(tag, tokens)
+    }
+
+    /** Index of the ')' closing the form opened at [start], quote- and escape-aware. */
+    private fun matchingParen(text: String, start: Int): Int? {
+        var depth = 0
+        var inString = false
+        var i = start
+        while (i < text.length) {
+            val c = text[i]
+            if (inString) {
+                when (c) {
+                    '\\' -> i++
+                    '"' -> inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '(' -> depth++
+                    ')' -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
 
     // ---------------------------------------------------------------- type spelling
 
@@ -161,6 +283,9 @@ object KodeeGlueGenerator {
         "androidx.compose.runtime.Updater" to "androidx.compose.runtime.Updater<Any?>",
         "androidx.compose.runtime.MutableState" to "androidx.compose.runtime.MutableState<Any?>",
         "kotlin.collections.MutableList" to "kotlin.collections.MutableList<Any?>",
+        // the dump spells generic CLASSES raw too (erased typeargs): pin <Any?> — a star
+        // projection would not compile against add/set on the cast receiver
+        "kotlin.collections.ArrayList" to "kotlin.collections.ArrayList<Any?>",
         // stdlib types the dump spells RAW (erased typevars): a bare cast does not compile
         "kotlin.collections.List" to "kotlin.collections.List<*>",
         "kotlin.collections.Collection" to "kotlin.collections.Collection<*>",
@@ -303,6 +428,18 @@ object KodeeGlueGenerator {
 
     private fun primes(t: String): String = prims[t]!!
 
+    /**
+     * A receiverSpell entry usable as a CONSTRUCTOR call spelling: star projections are legal
+     * in casts but not in type arguments of calls, so only entries with explicit type args
+     * qualify (`kotlin.collections.ArrayList<Any?>()` — a raw `ArrayList()` cannot infer E).
+     * Starred entries (`Triple<*, *, *>`) and unknown owners stay bare and infer from the
+     * constructor's own value arguments (`Triple(a, b, c)`).
+     */
+    private fun ctorSpell(owner: String): String {
+        val pinned = receiverSpell[owner]
+        return if (pinned != null && !pinned.contains('*')) pinned else spell(owner)
+    }
+
     /** Last path segment starts uppercase => class; else package. */
     private fun isClassOwner(owner: String): Boolean =
         owner.isNotEmpty() && owner.substringAfterLast('.').take(1).firstOrNull()?.isUpperCase() == true
@@ -361,7 +498,7 @@ object KodeeGlueGenerator {
                     blocking = true,
                     driver = true, // also install the suspend-main driver (real runBlocking)
                 ),
-        "kotlinx.coroutines::launch(kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>)" to
+        "kotlinx.coroutines::launch(kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>) RECV:kotlinx.coroutines.CoroutineScope" to
                 BuiltinDefaults(
                     defaults = mapOf(
                         0 to "kotlin.coroutines.EmptyCoroutineContext",
@@ -414,16 +551,16 @@ object KodeeGlueGenerator {
         // ---- defaulted PLAIN functions: konanc dumps elided args as (nop)=KMissing slots; the
         // glue must fill the source-level default or the wrapper declines. Receiver-dependent
         // defaults reference the receiver slot (b + 0) directly.
-        "androidx.compose.foundation.layout::fillMaxSize(kotlin.Float)" to
+        "androidx.compose.foundation.layout::fillMaxSize(kotlin.Float) RECV:androidx.compose.ui.Modifier" to
                 BuiltinDefaults(defaults = mapOf(0 to "1.0f")),
-        "androidx.compose.foundation.layout::fillMaxWidth(kotlin.Float)" to
+        "androidx.compose.foundation.layout::fillMaxWidth(kotlin.Float) RECV:androidx.compose.ui.Modifier" to
                 BuiltinDefaults(defaults = mapOf(0 to "1.0f")),
-        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Brush,androidx.compose.ui.graphics.Shape,kotlin.Float)" to
+        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Brush,androidx.compose.ui.graphics.Shape,kotlin.Float) RECV:androidx.compose.ui.Modifier" to
                 BuiltinDefaults(defaults = mapOf(
                     1 to "androidx.compose.ui.graphics.RectangleShape",
                     2 to "1.0f",
                 )),
-        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Color,androidx.compose.ui.graphics.Shape)" to
+        "androidx.compose.foundation::background(androidx.compose.ui.graphics.Color,androidx.compose.ui.graphics.Shape) RECV:androidx.compose.ui.Modifier" to
                 BuiltinDefaults(defaults = mapOf(1 to "androidx.compose.ui.graphics.RectangleShape")),
         "androidx.compose.ui.graphics::Color(kotlin.Float,kotlin.Float,kotlin.Float,kotlin.Float,androidx.compose.ui.graphics.colorspace.ColorSpace)" to
                 BuiltinDefaults(defaults = mapOf(
@@ -506,6 +643,18 @@ object KodeeGlueGenerator {
                     5 to "null",
                     6 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
                 )),
+        // drawPath: no geometry defaults (the path carries its own), only the elided
+        // alpha/style/colorFilter/blendMode tail — same values as the drawRect family
+        "androidx.compose.ui.graphics.drawscope.DrawScope::drawPath(androidx.compose.ui.graphics.Path,androidx.compose.ui.graphics.Color,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode)" to
+                BuiltinDefaults(defaults = mapOf(
+                    2 to "1.0f",
+                    3 to "androidx.compose.ui.graphics.drawscope.Fill",
+                    4 to "null",
+                    5 to "androidx.compose.ui.graphics.drawscope.DrawScope.Companion.DefaultBlendMode",
+                )),
+        // PathParser.toPath(target: Path = Path()): the defaulted target is a FRESH Path()
+        "androidx.compose.ui.graphics.vector.PathParser::toPath(androidx.compose.ui.graphics.Path)" to
+                BuiltinDefaults(defaults = mapOf(0 to "androidx.compose.ui.graphics.Path()")),
         // ---- defaulted CONSTRUCTORS: the TextStyle constructor takes 24 params, 20 of them
         // defaulted; the dump spells the nullable ones nullable — casting a KMissing object to
         // a nullable type still throws, so every elided param needs an entry
@@ -565,8 +714,13 @@ object KodeeGlueGenerator {
     // ---------------------------------------------------------------- generation
 
     private class Gen {
+        /** ext id -> declaration, for rendering default-expression references. */
+        private var extById: Map<String, ExtDecl> = emptyMap()
+
         val wrappers = ArrayList<String>()
         val regs = ArrayList<String>()
+        val regGenKeys = ArrayList<String>()
+        val regGenObjKeys = ArrayList<String>()
         val imports = HashMap<String, String>() // simple name -> package (collision-checked)
         val skipped = ArrayList<Pair<String, String>>()
         var n = 0
@@ -575,7 +729,26 @@ object KodeeGlueGenerator {
         var needsCompose = false
         val objects = HashSet<String>()
 
-        fun key(e: ExtDecl) = "${e.owner}::${e.name}(${e.params.joinToString(",")})"
+        /** Register a generated wrapper under its key (and remember the key: the hot-push
+         *  gate diffs these against the running binary's linked set). */
+        fun regGen(key: String, fid: Int) {
+            regGenKeys.add(key)
+            regs.add("        ExtTable.regGen(\"$key\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+        }
+
+        /** Register a library OBJECT reference (kind=class ext) under its owner fq. */
+        fun regGenObj(owner: String) {
+            regGenObjKeys.add(owner)
+            regs.add("        ExtTable.regGenObj(\"$owner\") { $owner }")
+        }
+
+        /** The ext key MUST agree with kodee-native ExtTable.key: owner::name(params) plus the
+         *  receiver type for top-level extensions — same name + params with different receivers
+         *  are different overloads (Int.until(Byte) vs Long.until(Byte); Interop.resolutionKey
+         *  carries the same ` RECV:<type>` suffix). Members carry no suffix (the class owner
+         *  already disambiguates them). */
+        fun key(e: ExtDecl) =
+            "${e.owner}::${e.name}(${e.params.joinToString(",")})" + (e.recv?.let { " RECV:$it" } ?: "")
 
         fun addImport(name: String, pkg: String) {
             val existing = imports[name]
@@ -583,6 +756,56 @@ object KodeeGlueGenerator {
                 "kgen: import collision on '$name' ($existing vs $pkg)"
             }
             imports[name] = pkg
+        }
+
+        /**
+         * Render the ext line's serialized default expressions (the (default i ...) children)
+         * to Kotlin source. v1 shapes: constants, object references, package-level function
+         * calls and constructor calls with recursively renderable arguments. Anything else
+         * drops the entry — the param falls back to the hand tables or the wrapper's decline
+         * (receiver/param-relative defaults are filtered out by the dumper by design).
+         */
+        private fun renderExtDefaults(e: ExtDecl): Map<Int, String> =
+            e.defaults.mapNotNull { entry ->
+                renderDefaultExpr(entry.value)?.let { entry.key to it }
+            }.toMap()
+
+        private fun renderDefaultExpr(flat: String): String? = renderFlatForm(parseFlatForm(flat) ?: return null)
+
+        private fun renderFlatForm(f: FlatForm): String? = when (f.tag) {
+            "const" -> {
+                val kind = f.tokens.firstOrNull() ?: return null
+                val lit = f.tokens.drop(1).joinToString(" ")
+                when (kind) {
+                    "string", "int", "long", "short", "byte", "float", "double", "boolean", "char", "null" -> lit
+                    else -> null
+                }
+            }
+            "getobject" -> {
+                val ext = extByRef(f.tokens.singleOrNull() ?: return null) ?: return null
+                if (ext.kind != "class") return null
+                ext.owner // the object's fq — a valid Kotlin reference expression
+            }
+            "call" -> {
+                // (call kind=... @N <args>...) — package-owner top-level calls only
+                val ext = extByRef(f.tokens.getOrNull(1) ?: return null) ?: return null
+                if (ext.kind != "fun" || isClassOwner(ext.owner)) return null
+                addImport(ext.name, ext.owner)
+                val args = f.tokens.drop(2).map { renderFlatForm(parseFlatForm(it) ?: return null) ?: return null }
+                "${ext.name}(${args.joinToString(", ")})"
+            }
+            "new" -> {
+                val ext = extByRef(f.tokens.getOrNull(0) ?: return null) ?: return null
+                if (ext.kind != "ctor") return null
+                val args = f.tokens.drop(1).map { renderFlatForm(parseFlatForm(it) ?: return null) ?: return null }
+                "${ext.owner}(${args.joinToString(", ")})"
+            }
+            else -> null
+        }
+
+        private fun extByRef(refToken: String): ExtDecl? {
+            if (!refToken.startsWith("@")) return null
+            return extById[refToken.substring(1)]
         }
 
         /** Simple name for a top-level declaration (with import), or null if the owner is a class. */
@@ -601,10 +824,11 @@ object KodeeGlueGenerator {
             val prop: String? = if (name.startsWith("<get-") || name.startsWith("<set-")) name.substring(5, name.length - 1) else null
             var setter = false
             val builtin = if (e.kind == "fun") builtinDefaults[k] else null
-            val defaults: Map<Int, String> = builtin?.defaults ?: emptyMap()
+            // hand table first (receiver-relative entries), then the ext line's serialized defaults
+            val defaults: Map<Int, String> = builtin?.defaults ?: renderExtDefaults(e)
             if (e.owner == "kotlinx.coroutines") armGate = true
 
-            if (suspend && builtin != null && defaults.isNotEmpty()) {
+            if (suspend && defaults.isNotEmpty()) {
                 skipped.add(k to "builtin defaults + suspend (v0)")
                 return
             }
@@ -820,7 +1044,7 @@ object KodeeGlueGenerator {
                         "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
                                 preStmts.joinToString("") { it + "\n" } + guard + trampoline + "}\n",
                     )
-                    regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+                    regGen(k, fid)
                     if (builtin?.driver == true) driver = true
                     return
                 }
@@ -886,7 +1110,7 @@ object KodeeGlueGenerator {
                 }
             }
 
-            regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+            regGen(k, fid)
             if (builtin?.driver == true) driver = true
         }
 
@@ -905,7 +1129,7 @@ object KodeeGlueGenerator {
             // KMissing slots for elided default args must be synthesized (builtinDefaults) —
             // casting a KMissing OBJECT to the declared type throws — so a ctor with elided
             // defaults and no table entry declines loudly at the first KMissing instead
-            val defaults: Map<Int, String> = builtinDefaults[k]?.defaults ?: emptyMap()
+            val defaults: Map<Int, String> = builtinDefaults[k]?.defaults ?: renderExtDefaults(e)
             val guard = if (e.params.isNotEmpty() && defaults.isEmpty()) {
                 "    if (kodee.native.ExtTable.hasMissing(f, b, n)) return kodee.native.ExtTable.GlueDeclined\n"
             } else ""
@@ -930,12 +1154,15 @@ object KodeeGlueGenerator {
                         "(f.slots[b + $i] as ${spell(e.params[i])})"
                     }
                 }
+                // a generic class owner is spelled RAW by the dump: a zero-arg ctor cannot
+                // infer its typevars — pin type args when a castable entry qualifies
+                val ownerSpell = ctorSpell(e.owner)
                 wrappers.add(
                     "private fun g_$fid(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {\n" +
-                            guard + "    return ${spell(e.owner)}($args)\n}\n",
+                            guard + "    return $ownerSpell($args)\n}\n",
                 )
             }
-            regs.add("        ExtTable.regGen(\"$k\") { k, f, b, n, dst -> g_$fid(k, f, b, n, dst) }")
+            regGen(k, fid)
         }
 
         /** kind=class: a reference to a library OBJECT — register the real one. If the fq names a
@@ -943,10 +1170,11 @@ object KodeeGlueGenerator {
         fun emitObject(e: ExtDecl) {
             val fq = e.owner
             if (!objects.add(fq)) return
-            regs.add("        ExtTable.regGenObj(\"$fq\") { $fq }")
+            regGenObj(fq)
         }
 
         fun generate(exts: List<ExtDecl>, userModules: Set<String>, userOwnedKeys: Set<String>) {
+            extById = exts.associateBy { it.id ?: "" }
             val seen = HashSet<String>()
             for (e in exts) {
                 val k = key(e)
@@ -1030,6 +1258,12 @@ object KodeeGlueGenerator {
         val userOwnedKeys = declaredKeysOf(inputs.filter { path -> path.nameWithoutExtension in userModules })
         val exts = inputs.flatMap { parseExts(it) }
         gen.generate(exts, userModules, userOwnedKeys)
-        return Result(glue = gen.render(), wrapperCount = gen.n, skipped = gen.skipped.toList())
+        return Result(
+            glue = gen.render(),
+            wrapperCount = gen.n,
+            skipped = gen.skipped.toList(),
+            regGenKeys = gen.regGenKeys.toList(),
+            regGenObjKeys = gen.regGenObjKeys.toList(),
+        )
     }
 }

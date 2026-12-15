@@ -1,0 +1,10 @@
+(ext id=100000 kind=fun owner="lib" name="greet" params=[kotlin.String,kotlin.Char] ret="kotlin.String" flags=[]
+  (default 0 (const string "world"))
+  (default 1 (const char '!'))
+)
+(ext id=100001 kind=fun owner="lib" name="fill" params=[kotlin.String,androidx.compose.ui.graphics.drawscope.DrawStyle] ret="kotlin.Unit" flags=[]
+  (default 1 (getobject @100002))
+)
+(ext id=100002 kind=class fq="androidx.compose.ui.graphics.drawscope.Fill")
+(kir "1.0" module="app")
+(file #2 path="App.kt")

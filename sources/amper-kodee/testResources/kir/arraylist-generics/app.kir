@@ -1,0 +1,69 @@
+(ext id=100000 kind=ctor owner="kotlin.collections.ArrayList" params=[])
+(ext id=100001 kind=fun owner="kotlin.collections.ArrayList" name="add" params=[E] ret="kotlin.Boolean" flags=[])
+(ext id=100002 kind=fun owner="kotlin.Int" name="plus" params=[kotlin.Int] ret="kotlin.Int" flags=[])
+(ext id=100003 kind=fun owner="kotlin.collections.ArrayList" name="<get-size>" params=[] ret="kotlin.Int" flags=[])
+(ext id=100004 kind=fun owner="kotlin.Float" name="toInt" params=[] ret="kotlin.Int" flags=[])
+(ext id=100005 kind=fun owner="kotlin.collections.ArrayList" name="get" params=[kotlin.Int] ret="E" flags=[])
+(ext id=100006 kind=fun owner="kotlin.collections.ArrayList" name="clear" params=[] ret="kotlin.Unit" flags=[])
+(ext id=100007 kind=ctor owner="kotlin.Triple" params=[A,B,C])
+(ext id=100008 kind=fun owner="kotlin.Float" name="plus" params=[kotlin.Float] ret="kotlin.Float" flags=[])
+(ext id=100009 kind=fun owner="kotlin.Triple" name="<get-first>" params=[] ret="A" flags=[])
+(ext id=100010 kind=fun owner="kotlin.Triple" name="<get-second>" params=[] ret="B" flags=[])
+(ext id=100011 kind=fun owner="kotlin.Triple" name="<get-third>" params=[] ret="C" flags=[])
+(kir "1.0" module="probe")
+(file #6 path="app.kt")
+(fun #1 key="AppKt.use()" name="use" ret="kotlin.Int" flags=[]
+  (vardecl #2 name="nums" type="kotlin.collections.ArrayList<kotlin.Float>"
+    (new @100000
+    )
+  )
+  (typeop to-unit type="kotlin.Unit"
+    (call kind=virtual @100001
+      (var #2)
+      (const float 1.0f)
+    )
+  )
+  (vardecl #3 name="n" type="kotlin.Int"
+    (call kind=virtual @100002
+      (call kind=virtual @100003
+        (var #2)
+      )
+      (call kind=virtual @100004
+        (call kind=virtual @100005
+          (var #2)
+          (const int 0)
+        )
+      )
+    )
+  )
+  (call kind=virtual @100006
+    (var #2)
+  )
+  (return #1
+    (var #3)
+  )
+)
+(fun #4 key="AppKt.trip()" name="trip" ret="kotlin.Float" flags=[]
+  (vardecl #5 name="t" type="kotlin.Triple<kotlin.Float,kotlin.Float,kotlin.Float>"
+    (new @100007
+      (const float 1.0f)
+      (const float 2.0f)
+      (const float 3.0f)
+    )
+  )
+  (return #4
+    (call kind=virtual @100008
+      (call kind=virtual @100008
+        (call kind=virtual @100009
+          (var #5)
+        )
+        (call kind=virtual @100010
+          (var #5)
+        )
+      )
+      (call kind=virtual @100011
+        (var #5)
+      )
+    )
+  )
+)

@@ -1,0 +1,4 @@
+(kir "1.0" module="app")
+(file #48 path="Main.kt")
+(ext id=100086 kind=fun owner="kotlin.ranges" name="until" params=[kotlin.Byte] ret="kotlin.ranges.IntRange" recv="kotlin.Int" flags=[])
+(ext id=100088 kind=fun owner="kotlin.ranges" name="until" params=[kotlin.Byte] ret="kotlin.ranges.LongRange" recv="kotlin.Long" flags=[])

@@ -27,7 +27,7 @@ object GeneratedGlue {
         ExtTable.regGen("kotlin.collections::mutableListOf()") { k, f, b, n, dst -> g_2(k, f, b, n, dst) }
         ExtTable.regGen("kotlin.Int::plus(kotlin.Int)") { k, f, b, n, dst -> g_3(k, f, b, n, dst) }
         ExtTable.regGen("kotlin.collections.MutableList::add(E)") { k, f, b, n, dst -> g_4(k, f, b, n, dst) }
-        ExtTable.regGen("kotlin.collections::takeLast(kotlin.Int)") { k, f, b, n, dst -> g_5(k, f, b, n, dst) }
+        ExtTable.regGen("kotlin.collections::takeLast(kotlin.Int) RECV:kotlin.collections.List<T>") { k, f, b, n, dst -> g_5(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.Composer::startRestartGroup(kotlin.Int)") { k, f, b, n, dst -> g_6(k, f, b, n, dst) }
         ExtTable.regGen("kotlin.Int::and(kotlin.Int)") { k, f, b, n, dst -> g_7(k, f, b, n, dst) }
         ExtTable.regGen("kotlin.Int::or(kotlin.Int)") { k, f, b, n, dst -> g_8(k, f, b, n, dst) }
@@ -72,13 +72,13 @@ object GeneratedGlue {
         ExtTable.regGen("androidx.compose.runtime.snapshots.Snapshot.Companion::registerGlobalWriteObserver(kotlin.Function1<kotlin.Any,kotlin.Unit>)") { k, f, b, n, dst -> g_46(k, f, b, n, dst) }
         ExtTable.regGenObj("androidx.compose.runtime.snapshots.Snapshot.Companion") { androidx.compose.runtime.snapshots.Snapshot.Companion }
         ExtTable.regGen("androidx.compose.runtime.snapshots.Snapshot.Companion::sendApplyNotifications()") { k, f, b, n, dst -> g_47(k, f, b, n, dst) }
-        ExtTable.regGen("kotlinx.coroutines::launch(kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>)") { k, f, b, n, dst -> g_48(k, f, b, n, dst) }
+        ExtTable.regGen("kotlinx.coroutines::launch(kotlin.coroutines.CoroutineContext,kotlinx.coroutines.CoroutineStart,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>) RECV:kotlinx.coroutines.CoroutineScope") { k, f, b, n, dst -> g_48(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.Recomposer::runRecomposeAndApplyChanges()") { k, f, b, n, dst -> g_49(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.Composition::setContent(kotlin.Function2<androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>)") { k, f, b, n, dst -> g_50(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.internal::composableLambdaInstance(kotlin.Int,kotlin.Boolean,kotlin.Any)") { k, f, b, n, dst -> g_51(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.MutableState::<get-value>()") { k, f, b, n, dst -> g_52(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime::LaunchedEffect(kotlin.Any?,kotlin.coroutines.SuspendFunction1<kotlinx.coroutines.CoroutineScope,kotlin.Unit>,androidx.compose.runtime.Composer?,kotlin.Int)") { k, f, b, n, dst -> g_53(k, f, b, n, dst) }
-        ExtTable.regGen("androidx.compose.runtime::cache(kotlin.Boolean,kotlin.Function0<T>)") { k, f, b, n, dst -> g_54(k, f, b, n, dst) }
+        ExtTable.regGen("androidx.compose.runtime::cache(kotlin.Boolean,kotlin.Function0<T>) RECV:androidx.compose.runtime.Composer") { k, f, b, n, dst -> g_54(k, f, b, n, dst) }
         ExtTable.regGen("kotlinx.coroutines::delay(kotlin.Long)") { k, f, b, n, dst -> g_55(k, f, b, n, dst) }
         ExtTable.regGen("kotlin.Int::inc()") { k, f, b, n, dst -> g_56(k, f, b, n, dst) }
         ExtTable.regGen("androidx.compose.runtime.MutableState::<set-value>(T)") { k, f, b, n, dst -> g_57(k, f, b, n, dst) }

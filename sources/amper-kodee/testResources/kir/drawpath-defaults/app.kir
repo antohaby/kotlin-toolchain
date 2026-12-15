@@ -1,0 +1,4 @@
+(kir "1.0" module="app")
+(file #48 path="Main.kt")
+(ext id=100137 kind=fun owner="androidx.compose.ui.graphics.drawscope.DrawScope" name="drawPath" params=[androidx.compose.ui.graphics.Path,androidx.compose.ui.graphics.Color,kotlin.Float,androidx.compose.ui.graphics.drawscope.DrawStyle,androidx.compose.ui.graphics.ColorFilter?,androidx.compose.ui.graphics.BlendMode] ret="kotlin.Unit" flags=[])
+(ext id=100139 kind=fun owner="androidx.compose.ui.graphics.vector.PathParser" name="toPath" params=[androidx.compose.ui.graphics.Path] ret="androidx.compose.ui.graphics.Path" flags=[])
