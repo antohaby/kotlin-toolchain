@@ -157,7 +157,9 @@ data class KodeeNativeRunPlan(
             append(unit.dependsOnModules.joinToString(",")).append('\n')
         }
         append(targetName).append('\n')
-        append(hotprojectJar.absolutePathString()).append('\n')
+        // the jar is stamped, not just named: a rebuilt daemon must replace the running one
+        // (the JVM daemon pool learned this the hard way — jars fingerprinted by path only)
+        append(sourceStamp(hotprojectJar)).append('\n')
         append(konanDist.absolutePathString()).append('\n')
     }
 
