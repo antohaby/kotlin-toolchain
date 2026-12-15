@@ -30,6 +30,7 @@ import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.moveTo
 import kotlin.io.path.name
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -55,7 +56,59 @@ internal object KodeeIosAppRunner {
 
     internal data class SimulatorDevice(val udid: String, val name: String, val runtimeVersion: String, val booted: Boolean)
 
-    suspend fun runOnIosSimulator(cliContext: ProjectCliContext, plan: KodeeNativeRunPlan, moduleName: String) {
+    /**
+     * One kodee-native app running on an iOS simulator: the launch job (the simctl
+     * --console attach), the KIR sync loop and the compile-diagnostics relay — plus
+     * everything [stop] needs. [runOnIosSimulator] blocks on it; the MCP server keeps it
+     * and stops it on demand.
+     */
+    internal class IosAppSession internal constructor(
+        private val cliContext: ProjectCliContext,
+        private val device: SimulatorDevice,
+        val bundleId: String,
+        val kirDir: Path,
+        val appJob: kotlinx.coroutines.Job,
+    ) {
+        /** Terminates the app on the simulator and stops the loops. Idempotent. */
+        suspend fun stop() {
+            appJob.cancel()
+            try {
+                cliContext.processRunner.runProcess(
+                    workingDir = kotlin.io.path.Path("."),
+                    command = listOf(XCRUN, "simctl", "terminate", device.udid, bundleId),
+                    outputMode = ProcessOutputMode.capture(),
+                )
+            } catch (expected: Exception) {
+                // 'found nothing to terminate' when the app already died — nothing to do
+            }
+        }
+    }
+
+    suspend fun runOnIosSimulator(
+        cliContext: ProjectCliContext,
+        plan: KodeeNativeRunPlan,
+        moduleName: String,
+        consolePort: Int = KodeeNativeHotRun.DEFAULT_NATIVE_CONSOLE_PORT,
+    ) {
+        val session = launchOnIosSimulator(cliContext, plan, moduleName, consolePort, outputListener = null)
+        session.appJob.join()
+        // the app outlives the CLI process (simctl launches it into the simulator), like the
+        // regular `run` on iOS; the daemons stay hot
+    }
+
+    /**
+     * Packages, installs and launches the VM app on a simulator WITHOUT blocking: the
+     * console attach runs as a child job whose output goes to [outputListener] when given
+     * (the MCP server captures it — its stdout is the JSON-RPC protocol stream and must stay
+     * clean; the foreground `run` passes null and inherits the terminal).
+     */
+    internal suspend fun launchOnIosSimulator(
+        cliContext: ProjectCliContext,
+        plan: KodeeNativeRunPlan,
+        moduleName: String,
+        consolePort: Int,
+        outputListener: org.jetbrains.amper.processes.output.ProcessOutputListener?,
+    ): IosAppSession {
         val bundleId = bundleIdOf(cliContext, moduleName)
         val device = selectAndBootIphoneSimulator(cliContext)
         val appPath = packageApp(plan, bundleId, moduleName)
@@ -67,17 +120,17 @@ internal object KodeeIosAppRunner {
         kirDir.createDirectories()
         seedKir(plan, kirDir)
 
-        logger.info("Launching '$bundleId' on '${device.name}' (KIR synced live into $kirDir)")
-        coroutineScope {
-            val syncJob = launch { syncKirLoop(plan, kirDir) }
-            try {
-                runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan)
-            } finally {
-                syncJob.cancel()
-            }
+        logger.info("Launching '$bundleId' on '${device.name}' (KIR synced live into $kirDir, console on http://localhost:$consolePort)")
+        val appScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        val appJob = appScope.launch { runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan, consolePort, outputListener) }
+        val syncJob = appScope.launch { syncKirLoop(plan, kirDir) }
+        val relayJob = appScope.launch { diagnosticsRelayLoop(plan) }
+        return IosAppSession(cliContext, device, bundleId, kirDir, appJob).also {
+            // the session's stop() must take the helper loops down with the app attach
+            it.appJob.invokeOnCompletion { syncJob.cancel(); relayJob.cancel() }
         }
-        // the app outlives the CLI process (simctl launches it into the simulator), like the
-        // regular `run` on iOS; the daemons stay hot
     }
 
     // ---------------------------------------------------------------- bundle
@@ -242,6 +295,8 @@ internal object KodeeIosAppRunner {
         bundleId: String,
         kirDir: Path,
         plan: KodeeNativeRunPlan,
+        consolePort: Int,
+        outputListener: org.jetbrains.amper.processes.output.ProcessOutputListener?,
     ) {
         cliContext.processRunner.runProcess(
             workingDir = kotlin.io.path.Path("."),
@@ -253,10 +308,61 @@ internal object KodeeIosAppRunner {
                     add("--kir"); add(kirDir.resolve(artifact.name).absolutePathString())
                 }
                 add("--watch")
+                if (consolePort != 0) add("--console-port=$consolePort")
             },
-            outputMode = ProcessOutputMode.Inherit,
+            // the foreground run inherits the terminal; the MCP server captures into its
+            // session log — its stdout is the JSON-RPC protocol stream and must stay clean
+            outputMode = if (outputListener != null) ProcessOutputMode.listen(outputListener) else ProcessOutputMode.Inherit,
         )
     }
+
+    /**
+     * The compile-diagnostics relay: the hot compiler daemon is a separate host process
+     * whose waves land in the state dir's status.json — this loop surfaces them in the run
+     * terminal the moment they happen (RED unit diagnostics in full, warnings verbatim), so
+     * a human watching the run (or an agent tailing the log) sees mistakes without opening
+     * the file. The app's own console only shows what the VM prints.
+     */
+    private suspend fun diagnosticsRelayLoop(plan: KodeeNativeRunPlan) {
+        var lastStamp = -1L
+        while (currentCoroutineContext().isActive) {
+            val status = plan.statusFile
+            val stamp = if (Files.exists(status)) {
+                val attributes = Files.readAttributes(status, BasicFileAttributes::class.java)
+                attributes.lastModifiedTime().toMillis() + attributes.size()
+            } else {
+                0L
+            }
+            if (stamp != lastStamp && Files.exists(status)) {
+                lastStamp = stamp
+                relayDiagnostics(status.readText())
+            }
+            delay(SYNC_INTERVAL_MS.milliseconds)
+        }
+    }
+
+    private fun relayDiagnostics(statusDoc: String) {
+        for (unit in unitRegex.findAll(statusDoc)) {
+            val name = unit.groupValues[1]
+            val errors = unescapeJson(unit.groupValues[2])
+            if (errors.isNotEmpty()) {
+                logger.warn("[kodee] $name does not compile (the app keeps the last green code):\n$errors")
+            }
+            val warnings = unescapeJson(unit.groupValues[3])
+            if (warnings.isNotEmpty()) {
+                logger.warn("[kodee] $name warnings:\n$warnings")
+            }
+        }
+    }
+
+    // {"name":"app","state":"RED","ms":N,"errors":<json>,"warnings":<json>} — errors/warnings
+    // are a JSON string or null; the state itself is not interesting here (RED units carry
+    // errors, GREEN units may carry warnings)
+    private val unitRegex =
+        Regex(""""name":"([^"]*)","state":"\w*","ms":\d+,"errors":(null|"(?:[^"\\]|\\.)*"),"warnings":(null|"(?:[^"\\]|\\.)*")"""")
+
+    private fun unescapeJson(s: String): String =
+        if (s == "null") "" else s.replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
 
     // ---------------------------------------------------------------- simctl
 

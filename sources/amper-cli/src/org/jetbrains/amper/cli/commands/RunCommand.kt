@@ -254,6 +254,7 @@ internal class RunCommand : AmperProjectAwareCommand(name = "run") {
                         module = target.module,
                         platform = target.platform,
                         workingDir = workingDir,
+                        consolePort = kodeeConsolePort ?: KodeeNativeHotRun.DEFAULT_NATIVE_CONSOLE_PORT,
                     )
                 }
 

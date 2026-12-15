@@ -13,14 +13,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.amper.cli.context.ProjectCliContext
 import org.jetbrains.amper.cli.kodee.KodeeHotRun
+import org.jetbrains.amper.cli.kodee.KodeeIosAppRunner
+import org.jetbrains.amper.cli.kodee.KodeeNativeHotRun
 import org.jetbrains.amper.cli.options.moduleOption
 import org.jetbrains.amper.cli.project.preparePluginsAndReadModel
 import org.jetbrains.amper.cli.userReadableError
 import org.jetbrains.amper.frontend.AmperModule
 import org.jetbrains.amper.frontend.Platform
+import org.jetbrains.amper.frontend.isDescendantOf
 import org.jetbrains.amper.frontend.schema.ProductType
 import org.jetbrains.amper.kodee.HotDaemonClient
 import org.jetbrains.amper.kodee.Json
+import org.jetbrains.amper.kodee.KodeeNativeDaemonControlClient
 import org.jetbrains.amper.kodee.KodeeHttpClient
 import org.jetbrains.amper.kodee.KodeeMcpServer
 import org.jetbrains.amper.kodee.KodeeMcpServer.McpTool
@@ -29,6 +33,7 @@ import org.jetbrains.amper.processes.ProcessInput
 import org.jetbrains.amper.processes.output.ProcessOutputListener
 import org.jetbrains.amper.processes.output.ProcessOutputMode
 import kotlin.io.path.absolutePathString
+import kotlin.io.path.readText
 
 /**
  * An MCP (Model Context Protocol) server exposing the KoDeE dev loop to AI agents:
@@ -92,12 +97,24 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                 "Specify the module to run under KoDeE with -m, or have exactly one application module " +
                         "that applies the 'kodee' compiler plugin.",
             )
-        if (Platform.JVM !in targetModule.leafPlatforms) {
-            userReadableError("Module '${targetModule.userReadableName}' does not target the JVM; KoDeE needs JVM")
+        // The server drives the JVM flow when the module targets the JVM, and the
+        // kodee-native flow (hotproject daemon + VM binary + REST console on ktor) when it
+        // targets exactly one launchable native leaf — the same two flows `run --kodee` routes to.
+        val nativeLeaf = targetModule.leafPlatforms
+            .filter { platform -> platform.isLeaf && platform.isDescendantOf(Platform.NATIVE) }
+        val jvm = Platform.JVM in targetModule.leafPlatforms
+        val nativePlatform: Platform? = when {
+            jvm -> null
+            nativeLeaf.size == 1 -> nativeLeaf.single()
+            else -> userReadableError(
+                "Module '${targetModule.userReadableName}' has no single native leaf platform " +
+                        "(${nativeLeaf.joinToString { it.pretty }}); KoDeE needs the JVM or exactly one native target.",
+            )
         }
-        val port = consolePort ?: KodeeHotRun.DEFAULT_CONSOLE_PORT
+        val port = consolePort
+            ?: if (jvm) KodeeHotRun.DEFAULT_CONSOLE_PORT else KodeeNativeHotRun.DEFAULT_NATIVE_CONSOLE_PORT
 
-        // Session state, shared by the tools
+        // Session state, shared by the tools — JVM flavor
         var plan: org.jetbrains.amper.kodee.KodeeHotRunPlan? = null
         var daemonPorts: Map<String, Int> = emptyMap()
         var appJob: Job? = null
@@ -110,7 +127,20 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
             return built
         }
 
-        suspend fun appUrl(): String = ensureSession().appUrl
+        // Session state — native flavor (kodee-native VM + the resident hotproject daemon)
+        var nativeSession: KodeeNativeHotRun.NativeSession? = null
+        var iosSession: KodeeIosAppRunner.IosAppSession? = null
+        var nativeAppJob: Job? = null
+
+        suspend fun ensureNativeSession(): KodeeNativeHotRun.NativeSession {
+            nativeSession?.let { return it }
+            val session = KodeeNativeHotRun.startNativeSession(cliContext, model, targetModule, nativePlatform!!)
+            nativeSession = session
+            return session
+        }
+
+        suspend fun appUrl(): String =
+            if (jvm) ensureSession().appUrl else "http://localhost:$port"
 
         fun get(url: String): String? = KodeeHttpClient.request(url)
         suspend fun post(url: String, body: String): String? = KodeeHttpClient.request(url, method = "POST", body = body)
@@ -124,41 +154,110 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                         "Idempotent: returns the URL of the already-running app.",
                 inputSchema = """{"type":"object","properties":{},"required":[]}""",
                 handler = { _ ->
-                    ensureSession()
-                    if (appJob == null || appJob!!.isCompleted) {
-                        val p = plan!!
-                        appJob = launch {
-                            cliContext.processRunner.runProcess(
-                                workingDir = cliContext.projectRoot.path,
-                                command = KodeeHotRun.appCommand(p, emptyList(), emptyList()),
-                                outputMode = ProcessOutputMode.listen(
-                                    // the app's own stdout stays in the CLI process log; MCP responses must stay clean JSON
-                                    object : ProcessOutputListener {
-                                        override fun onStdoutLine(line: String, pid: Long) {
-                                            logger.debug("[kodee-app] $line")
-                                        }
+                    if (jvm) {
+                        ensureSession()
+                        if (appJob == null || appJob!!.isCompleted) {
+                            val p = plan!!
+                            appJob = launch {
+                                cliContext.processRunner.runProcess(
+                                    workingDir = cliContext.projectRoot.path,
+                                    command = KodeeHotRun.appCommand(p, emptyList(), emptyList()),
+                                    outputMode = ProcessOutputMode.listen(
+                                        // the app's own stdout stays in the CLI process log; MCP responses must stay clean JSON
+                                        object : ProcessOutputListener {
+                                            override fun onStdoutLine(line: String, pid: Long) {
+                                                logger.debug("[kodee-app] $line")
+                                            }
 
-                                        override fun onStderrLine(line: String, pid: Long) {
-                                            logger.debug("[kodee-app] $line")
-                                        }
-                                    },
-                                ),
-                                input = ProcessInput.Inherit,
-                            )
+                                            override fun onStderrLine(line: String, pid: Long) {
+                                                logger.debug("[kodee-app] $line")
+                                            }
+                                        },
+                                    ),
+                                    input = ProcessInput.Inherit,
+                                )
+                            }
+                            // wait for the app's console to come up
+                            var tries = 0
+                            while (get("${p.appUrl}/api/schema") == null && tries < 100) {
+                                delay(200)
+                                tries++
+                            }
+                            if (get("${p.appUrl}/api/schema") == null) {
+                                McpToolResult("Application did not come up on ${p.appUrl} within 20 s", isError = true)
+                            } else {
+                                McpToolResult("Application running under KoDeE: console and REST API on ${p.appUrl} (web console at ${p.appUrl}/, schema at ${p.appUrl}/api/schema)")
+                            }
+                        } else {
+                            McpToolResult("Application already running on ${plan!!.appUrl}")
                         }
-                        // wait for the app's console to come up
+                    } else {
+                        val session = ensureNativeSession()
+                        val url = "http://localhost:$port"
+                        if (nativeAppJob != null && nativeAppJob!!.isActive || iosSession != null) {
+                            return@McpTool McpToolResult("Application already running on $url")
+                        }
+                        val appOutput = object : ProcessOutputListener {
+                            override fun onStdoutLine(line: String, pid: Long) {
+                                logger.debug("[kodee-app] $line")
+                            }
+
+                            override fun onStderrLine(line: String, pid: Long) {
+                                logger.debug("[kodee-app] $line")
+                            }
+                        }
+                        when (nativePlatform) {
+                            // iOS: package + install + launch on a simulator, KIR synced live;
+                            // the simulator boots on first launch, so the wait is generous
+                            Platform.IOS_SIMULATOR_ARM64 -> {
+                                iosSession = KodeeIosAppRunner.launchOnIosSimulator(
+                                    cliContext, session.plan, targetModule.userReadableName, port, appOutput,
+                                )
+                            }
+                            // device and other Apple simulators have no launch wiring yet (mirrors
+                            // KodeeNativeHotRun's gating)
+                            Platform.IOS_ARM64, Platform.IOS_X64,
+                            Platform.TVOS_ARM64, Platform.TVOS_X64, Platform.TVOS_SIMULATOR_ARM64,
+                            Platform.WATCHOS_ARM32, Platform.WATCHOS_ARM64, Platform.WATCHOS_DEVICE_ARM64,
+                            Platform.WATCHOS_SIMULATOR_ARM64,
+                                -> return@McpTool McpToolResult(
+                                    "The kodee-native VM binary for ${nativePlatform!!.pretty} is built, but launching " +
+                                            "it is not wired up yet. Run the module on a supported platform instead " +
+                                            "(--platform iosSimulatorArm64 for iOS).",
+                                    isError = true,
+                                )
+                            // every other leaf native target (linuxX64, macosArm64, ...): the VM
+                            // runs as a host process, KIR watched from disk
+                            else -> {
+                                val command = buildList {
+                                    add(session.plan.binaryPath.absolutePathString())
+                                    for (artifact in session.plan.kirArtifacts) {
+                                        add("--kir"); add(artifact.absolutePathString())
+                                    }
+                                    add("--watch")
+                                    add("--console-port=$port")
+                                }
+                                nativeAppJob = launch {
+                                    cliContext.processRunner.runProcess(
+                                        workingDir = cliContext.projectRoot.path,
+                                        command = command,
+                                        outputMode = ProcessOutputMode.listen(appOutput),
+                                    )
+                                }
+                            }
+                        }
                         var tries = 0
-                        while (get("${p.appUrl}/api/schema") == null && tries < 100) {
+                        while (get("$url/api/schema") == null && tries < 600) {
                             delay(200)
                             tries++
                         }
-                        if (get("${p.appUrl}/api/schema") == null) {
-                            McpToolResult("Application did not come up on ${p.appUrl} within 20 s", isError = true)
+                        if (get("$url/api/schema") == null) {
+                            McpToolResult("Application did not come up on $url within 2 min " +
+                                    "(the VM console starts with the app; check the session log)", isError = true)
                         } else {
-                            McpToolResult("Application running under KoDeE: console and REST API on ${p.appUrl} (web console at ${p.appUrl}/, schema at ${p.appUrl}/api/schema)")
+                            McpToolResult("Application running under KoDeE (kodee-native): REST API on $url " +
+                                    "(schema at $url/api/schema; hot compiles land automatically, see kodee_daemon_status)")
                         }
-                    } else {
-                        McpToolResult("Application already running on ${plan!!.appUrl}")
                     }
                 },
             ),
@@ -168,14 +267,28 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                         "keeping the compiler session warm for the next start).",
                 inputSchema = """{"type":"object","properties":{},"required":[]}""",
                 handler = { _ ->
-                    if (appJob == null || appJob!!.isCompleted) {
-                        McpToolResult("Application is not running")
+                    if (jvm) {
+                        if (appJob == null || appJob!!.isCompleted) {
+                            McpToolResult("Application is not running")
+                        } else {
+                            appJob!!.cancel()
+                            McpToolResult(
+                                "Application stopped; the multi-unit hot compiler daemon stays warm " +
+                                        "(${daemonPorts.size} unit(s): ${daemonPorts.keys.joinToString()})",
+                            )
+                        }
                     } else {
-                        appJob!!.cancel()
-                        McpToolResult(
-                            "Application stopped; the multi-unit hot compiler daemon stays warm " +
-                                    "(${daemonPorts.size} unit(s): ${daemonPorts.keys.joinToString()})",
-                        )
+                        val ios = iosSession
+                        if (ios != null) {
+                            iosSession = null
+                            ios.stop()
+                            McpToolResult("Application stopped on the simulator; the hotproject daemon stays warm")
+                        } else if (nativeAppJob != null && nativeAppJob!!.isActive) {
+                            nativeAppJob!!.cancel()
+                            McpToolResult("Application stopped; the hotproject daemon stays warm")
+                        } else {
+                            McpToolResult("Application is not running")
+                        }
                     }
                 },
             ),
@@ -188,7 +301,21 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                         "the project (dependents follow changed upstream outputs automatically).",
                 inputSchema = """{"type":"object","properties":{"module":{"type":"string","description":"only compile this module (default: every hot module)"}},"required":[]}""",
                 handler = { args ->
-                    ensureSession()
+                    if (!jvm) {
+                        val session = ensureNativeSession()
+                        val doc = KodeeNativeDaemonControlClient.compile(session.plan.stateDir)
+                            ?: return@McpTool McpToolResult(
+                                "The hot compiler daemon has no control surface (its generation predates /hot/compile). " +
+                                        "Restart it cold: ./kotlin kodee-daemon stop, then kodee_app_start again.",
+                                isError = true,
+                            )
+                        McpToolResult(
+                            "$doc\n(the daemon also compiles every save by itself; this was a forced synchronous wave — " +
+                                    "per-unit 'errors' carries the full compiler diagnostics of a RED unit, 'warnings' the warnings)",
+                        )
+                    } else {
+                        ensureSession()
+                    }
                     val requested = args["module"] as? String
                     // All units are served by one multi-unit daemon: one forced wave recompiles
                     // every module (the daemon's own wave logic decides the minimal set).
@@ -299,20 +426,36 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                 },"required":[]}""",
                 handler = { args ->
                     val url = appUrl()
-                    val p = ensureSession()
                     val requested = args["module"] as? String
-                    val module = if (requested == null) {
-                        p.appModulePlan
+                    if (jvm) {
+                        val p = ensureSession()
+                        val module = if (requested == null) {
+                            p.appModulePlan
+                        } else {
+                            p.modules.firstOrNull { it.moduleName == requested }
+                                ?: return@McpTool McpToolResult(
+                                    "No hot module '$requested' (hot modules: ${p.modules.joinToString { it.moduleName }})",
+                                    isError = true,
+                                )
+                        }
+                        val path = (args["path"] as? String) ?: module.kirArtifact.absolutePathString()
+                        post("$url/api/reload", """{"path":"$path"}""")?.let { McpToolResult(it) }
+                            ?: McpToolResult("Reload failed (application not running?)", isError = true)
                     } else {
-                        p.modules.firstOrNull { it.moduleName == requested }
-                            ?: return@McpTool McpToolResult(
-                                "No hot module '$requested' (hot modules: ${p.modules.joinToString { it.moduleName }})",
-                                isError = true,
-                            )
+                        val session = ensureNativeSession()
+                        val module = if (requested == null) {
+                            session.plan.modules.firstOrNull { it.moduleName == session.plan.appModuleName }
+                                ?: session.plan.modules.firstOrNull()
+                        } else {
+                            session.plan.modules.firstOrNull { it.moduleName == requested }
+                        } ?: return@McpTool McpToolResult(
+                            "No hot module '$requested' (hot modules: ${session.plan.modules.joinToString { it.moduleName }})",
+                            isError = true,
+                        )
+                        val path = (args["path"] as? String) ?: module.kirArtifact.absolutePathString()
+                        post("$url/api/reload", """{"path":"$path"}""")?.let { McpToolResult(it) }
+                            ?: McpToolResult("Reload failed (application not running?)", isError = true)
                     }
-                    val path = (args["path"] as? String) ?: module.kirArtifact.absolutePathString()
-                    post("$url/api/reload", """{"path":"$path"}""")?.let { McpToolResult(it) }
-                        ?: McpToolResult("Reload failed (application not running?)", isError = true)
                 },
             ),
             McpTool(
@@ -374,19 +517,30 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                         "compile in ~0.15 s. A multi-module project has one daemon per hot module.",
                 inputSchema = """{"type":"object","properties":{},"required":[]}""",
                 handler = { _ ->
-                    val p = ensureSession()
-                    val parts = p.modules.mapNotNull { module ->
-                        val status = daemonPorts[module.moduleName]?.let { HotDaemonClient.status(it) }
-                        if (status != null) {
-                            "\"${module.moduleName}\":$status"
-                        } else {
-                            "\"${module.moduleName}\":{\"error\":\"daemon not reachable\"}"
+                    if (jvm) {
+                        val p = ensureSession()
+                        val parts = p.modules.mapNotNull { module ->
+                            val status = daemonPorts[module.moduleName]?.let { HotDaemonClient.status(it) }
+                            if (status != null) {
+                                "\"${module.moduleName}\":$status"
+                            } else {
+                                "\"${module.moduleName}\":{\"error\":\"daemon not reachable\"}"
+                            }
                         }
+                        McpToolResult(
+                            "{${parts.joinToString(",")}}\ndaemon dirs: " +
+                                    p.modules.joinToString { it.daemonDir.absolutePathString() },
+                        )
+                    } else {
+                        val session = ensureNativeSession()
+                        val doc = KodeeNativeDaemonControlClient.status(session.plan.stateDir)
+                            ?: session.plan.statusFile.toFile().takeIf { it.exists() }?.readText()
+                            ?: "no status document yet"
+                        McpToolResult(
+                            "$doc\ndaemon dir: ${session.plan.stateDir.absolutePathString()} " +
+                                    "(status.json mirrors every wave; per-unit 'errors'/'warnings' carry the compiler diagnostics)",
+                        )
                     }
-                    McpToolResult(
-                        "{${parts.joinToString(",")}}\ndaemon dirs: " +
-                                p.modules.joinToString { it.daemonDir.absolutePathString() },
-                    )
                 },
             ),
         )
@@ -402,7 +556,15 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
     }
 
     private fun AmperModule.isKodeeCandidate(): Boolean =
-        type == ProductType.JVM_APP && Platform.JVM in leafPlatforms
+        (type == ProductType.JVM_APP && Platform.JVM in leafPlatforms) ||
+                (type in NATIVE_APP_TYPES && leafPlatforms.any { it.isLeaf && it.isDescendantOf(Platform.NATIVE) })
 }
+
+private val NATIVE_APP_TYPES = setOf(
+    ProductType.IOS_APP,
+    ProductType.MACOS_APP,
+    ProductType.LINUX_APP,
+    ProductType.WINDOWS_APP,
+)
 
 private val logger = org.slf4j.LoggerFactory.getLogger("kodee-mcp")

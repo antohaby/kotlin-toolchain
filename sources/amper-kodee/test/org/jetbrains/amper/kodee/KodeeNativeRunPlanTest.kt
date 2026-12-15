@@ -43,6 +43,27 @@ class KodeeNativeRunPlanTest {
     }
 
     @Test
+    fun `the binary fingerprint pins the console sources and their klibs`() {
+        val glue = "// glue"
+        val sources = [Path("src/kodee/vm/Values.kt")]
+        val plan = plan(targetName = "ios_simulator_arm64")
+
+        val plain = plan.binaryFingerprint(glue, sources, emptyList())
+        val withConsole = plan.binaryFingerprint(
+            glue, sources, emptyList(),
+            consoleSources = [Path("src-console/kodee/server/Console.kt")],
+            consoleKlibs = [Path("build/klibs/ktor-server-cio.klib")],
+        )
+
+        assertNotEquals(plain, withConsole)
+        assertEquals(withConsole, plan.binaryFingerprint(
+            glue, sources, emptyList(),
+            consoleSources = [Path("src-console/kodee/server/Console.kt")],
+            consoleKlibs = [Path("build/klibs/ktor-server-cio.klib")],
+        ))
+    }
+
+    @Test
     fun `compose runtime klib file names match by lowercase artifact target name`() {
         // androidx publishes one klib per target module, the file names all lowercase
         assertTrue("runtime-iossimulatorarm64-1.13.0.klib".contains(klibArtifactTargetName("ios_simulator_arm64")))

@@ -190,12 +190,20 @@ data class KodeeNativeRunPlan(
      * and static-module sources are COMPILED INTO the binary, so their content stamps matter:
      * an edit that keeps the path set must still pay the link.
      */
-    fun binaryFingerprint(glueText: String, vmSources: List<Path>, staticSources: List<Path>): String = buildString {
+    fun binaryFingerprint(
+        glueText: String,
+        vmSources: List<Path>,
+        staticSources: List<Path>,
+        consoleSources: List<Path> = emptyList(),
+        consoleKlibs: List<Path> = emptyList(),
+    ): String = buildString {
         append(glueText.length).append(':').append(glueText.hashCode()).append('\n')
         append(targetName).append('\n')
         vmSources.forEach { append(sourceStamp(it)).append('\n') }
         staticSources.forEach { append(sourceStamp(it)).append('\n') }
+        consoleSources.forEach { append(sourceStamp(it)).append('\n') }
         binaryKlibs.forEach { append(it.absolutePathString()).append('\n') }
+        consoleKlibs.forEach { append(it.absolutePathString()).append('\n') }
         composePluginJar?.let { append(it.absolutePathString()).append('\n') }
         composeStubJar?.let { append(it.absolutePathString()).append('\n') }
         composeRuntimeKlib?.let { append(it.absolutePathString()).append('\n') }
@@ -227,6 +235,18 @@ data class KodeeNativeRunPlan(
      */
     fun vmSources(targetName: String): List<Path> = platformSourceRoots(targetName)
         .flatMap { root -> root.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() } }
+        .sortedBy { it.name }
+        .toList()
+
+    /**
+     * The REST console sources (`src-console/`, the ktor-based JVM-console twin): compiled
+     * into every VM binary the toolchain links — they are part of [binaryFingerprint] and of
+     * the konanc source list. Kept OUTSIDE `src/` on purpose: the corpus and sample builds
+     * compile the plain tree only, so the console (and its ktor klibs) stay a toolchain-flow
+     * concern (see kodee-native/tools/fetch-ktor-klibs.sh).
+     */
+    fun consoleSources(): List<Path> = kodeeNativeRepo.resolve("src-console")
+        .toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() }
         .sortedBy { it.name }
         .toList()
 

@@ -74,13 +74,28 @@ internal object KodeeNativeHotRun {
         val javaExecutable: Path,
     )
 
-    suspend fun run(
+    /** The console port every kodee-native launch passes to the VM (0 would disable it). */
+    internal const val DEFAULT_NATIVE_CONSOLE_PORT = 8090
+
+    /**
+     * One prepared kodee-native run: plan + artifacts + daemon + glue + VM binary, all warm.
+     * Built by [startNativeSession] — shared by the `run --kodee` flow and the MCP server
+     * (`kodee-mcp-server`), so both drive the SAME machinery.
+     */
+    internal class NativeSession(
+        val plan: KodeeNativeRunPlan,
+        val artifacts: FlowArtifacts,
+        val glue: KodeeGlueGenerator.Result,
+        val consoleKlibs: List<Path>,
+    )
+
+    /** The whole kodee-native startup pipeline up to (but excluding) the app launch. */
+    internal suspend fun startNativeSession(
         cliContext: ProjectCliContext,
         model: Model,
         module: AmperModule,
         platform: Platform,
-        workingDir: Path,
-    ) {
+    ): NativeSession {
         require(platform.isLeaf && platform.isDescendantOf(Platform.NATIVE)) {
             "KoDeE native mode needs a leaf native platform"
         }
@@ -88,7 +103,21 @@ internal object KodeeNativeHotRun {
         val plan = buildPlan(cliContext, model, module, platform, artifacts)
         ensureDaemon(plan, artifacts)
         val glue = generateGlue(plan)
-        ensureBinary(plan, glue, artifacts, cliContext)
+        val consoleKlibs = ensureKtorKlibs(cliContext, artifacts.kodeeNativeRepo, plan.targetName)
+        ensureBinary(plan, glue, artifacts, cliContext, consoleKlibs)
+        return NativeSession(plan, artifacts, glue, consoleKlibs)
+    }
+
+    suspend fun run(
+        cliContext: ProjectCliContext,
+        model: Model,
+        module: AmperModule,
+        platform: Platform,
+        workingDir: Path,
+        consolePort: Int = DEFAULT_NATIVE_CONSOLE_PORT,
+    ) {
+        val session = startNativeSession(cliContext, model, module, platform)
+        val plan = session.plan
 
         logger.info(
             "Running '${module.userReadableName}' under kodee-native on ${platform.pretty} " +
@@ -100,7 +129,7 @@ internal object KodeeNativeHotRun {
             // install it on a simulator and stream its console while a sync loop carries fresh
             // KIR dumps into the app container
             Platform.IOS_SIMULATOR_ARM64 ->
-                KodeeIosAppRunner.runOnIosSimulator(cliContext, plan, module.userReadableName)
+                KodeeIosAppRunner.runOnIosSimulator(cliContext, plan, module.userReadableName, consolePort)
             // device and other Apple simulators build fine but have no launch wiring yet
             // (signing and provisioning for devices; a runner per Apple simulator family)
             Platform.IOS_ARM64, Platform.IOS_X64,
@@ -116,6 +145,7 @@ internal object KodeeNativeHotRun {
                 cliContext,
                 plan,
                 workingDir,
+                consolePort,
             )
         }
         // the VM process is a child of the CLI and dies with it; the daemons stay hot
@@ -125,6 +155,7 @@ internal object KodeeNativeHotRun {
         cliContext: ProjectCliContext,
         plan: KodeeNativeRunPlan,
         workingDir: Path,
+        consolePort: Int = DEFAULT_NATIVE_CONSOLE_PORT,
     ) {
         cliContext.processRunner.runProcess(
             workingDir = workingDir,
@@ -134,6 +165,7 @@ internal object KodeeNativeHotRun {
                     add("--kir"); add(artifact.absolutePathString())
                 }
                 add("--watch")
+                if (consolePort != 0) add("--console-port=$consolePort")
             },
             outputMode = ProcessOutputMode.Inherit, // safe because the progress widget is hidden for run tasks
             input = ProcessInput.Inherit,
@@ -452,6 +484,10 @@ internal object KodeeNativeHotRun {
     private fun binaryKlibsOf(plan: KodeeNativeRunPlan, cliContext: ProjectCliContext): List<String> =
         plan.binaryKlibs.map { it.name }
 
+    /** `<artifact>-<target>-<version>[-cinterop-<name>].klib` -> the version-less artifact id. */
+    private fun klibArtifactId(fileName: String): String =
+        Regex("""^(.*)-\d+\.\d+\.\d+(-cinterop-.*)?\.klib$""").find(fileName)?.groupValues?.get(1) ?: fileName
+
     private fun generateGlue(plan: KodeeNativeRunPlan): KodeeGlueGenerator.Result {
         val userModules = plan.modules.map { module -> module.moduleName }.toSet()
         val result = KodeeGlueGenerator.generate(plan.kirArtifacts, userModules)
@@ -465,18 +501,54 @@ internal object KodeeNativeHotRun {
         return result
     }
 
+    /**
+     * The ktor CIO klib tree the VM console (src-console) links against, fetched on first
+     * need into kodee-native's build/klibs cache by tools/fetch-ktor-klibs.sh. Returns the
+     * -l paths; empty only when the fetch fails (the error aborts the flow).
+     */
+    internal suspend fun ensureKtorKlibs(
+        cliContext: ProjectCliContext,
+        kodeeNativeRepo: Path,
+        targetName: String,
+    ): List<Path> {
+        val fetch = kodeeNativeRepo.resolve("tools/fetch-ktor-klibs.sh")
+        if (!Files.exists(fetch)) {
+            userReadableError("The kodee-native checkout has no $fetch — the VM console needs it (update the repo).")
+        }
+        val result = cliContext.processRunner.runProcess(
+            workingDir = kodeeNativeRepo,
+            command = listOf("sh", fetch.absolutePathString(), targetName),
+            outputMode = ProcessOutputMode.capture(),
+        )
+        if (result.exitCode.value != 0) {
+            userReadableError("Could not fetch the ktor klibs for the VM console (exit ${result.exitCode.value}) — see the output above.")
+        }
+        val listFile = Path(result.stdout.trim().lineSequence().last { it.isNotBlank() })
+        if (!Files.exists(listFile)) {
+            userReadableError("fetch-ktor-klibs.sh printed no klib list for '$targetName' (got: ${result.stdout}).")
+        }
+        return listFile.toFile().readLines().filter { it.isNotBlank() }.map { Path(it.trim()) }
+    }
+
     private suspend fun ensureBinary(
         plan: KodeeNativeRunPlan,
         glue: KodeeGlueGenerator.Result,
         artifacts: FlowArtifacts,
         cliContext: ProjectCliContext,
+        consoleKlibs: List<Path> = emptyList(),
     ) {
         val vmSources = plan.vmSources(plan.targetName)
         val staticSources = plan.staticModules
             .flatMap { module -> module.sourceRoots }
             .flatMap { root -> root.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() } }
             .sortedBy { path -> path.name }
-        val fingerprint = plan.binaryFingerprint(glue.glue, vmSources, staticSources)
+        val consoleSources = plan.consoleSources()
+        // ktor's klib tree overlaps the app's dependency closure (atomicfu, coroutines,
+        // serialization — resolved at different versions): the app's klibs are what its
+        // modules compiled against, so they win and the console tree contributes only
+        // what the closure does not already provide (KLIB unique_name would reject both)
+        val effectiveConsoleKlibs = consoleKlibs.filter { klib -> klibArtifactId(klib.name) !in plan.binaryKlibs.map { klibArtifactId(it.name) }.toSet() }
+        val fingerprint = plan.binaryFingerprint(glue.glue, vmSources, staticSources, consoleSources, effectiveConsoleKlibs)
         if (plan.binaryIsCurrent(fingerprint)) {
             logger.info("VM binary is up to date (${plan.binaryPath.fileName})")
             return
@@ -492,8 +564,10 @@ internal object KodeeNativeHotRun {
             add("konanc")
             vmSources.forEach { path -> add(path.absolutePathString()) }
             staticSources.forEach { path -> add(path.absolutePathString()) }
+            consoleSources.forEach { path -> add(path.absolutePathString()) }
             add(plan.glueFile.absolutePathString())
             plan.binaryKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
+            effectiveConsoleKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
             plan.composePluginJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
             plan.composeStubJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
             plan.composeRuntimeKlib?.let { klib -> add("-friend-modules=${klib.absolutePathString()}") }
