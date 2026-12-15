@@ -105,10 +105,14 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
         val jvm = Platform.JVM in targetModule.leafPlatforms
         val nativePlatform: Platform? = when {
             jvm -> null
+            // multiplatform app modules list several native leaves (e.g. iosArm64 +
+            // iosSimulatorArm64): prefer the target the flow can actually LAUNCH
+            Platform.IOS_SIMULATOR_ARM64 in nativeLeaf -> Platform.IOS_SIMULATOR_ARM64
             nativeLeaf.size == 1 -> nativeLeaf.single()
             else -> userReadableError(
-                "Module '${targetModule.userReadableName}' has no single native leaf platform " +
-                        "(${nativeLeaf.joinToString { it.pretty }}); KoDeE needs the JVM or exactly one native target.",
+                "Module '${targetModule.userReadableName}' has several native leaf platforms " +
+                        "(${nativeLeaf.joinToString { it.pretty }}) and none of them is the iOS simulator; " +
+                        "KoDeE needs the JVM, iosSimulatorArm64, or exactly one native target.",
             )
         }
         val port = consolePort
@@ -221,7 +225,7 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                             Platform.WATCHOS_ARM32, Platform.WATCHOS_ARM64, Platform.WATCHOS_DEVICE_ARM64,
                             Platform.WATCHOS_SIMULATOR_ARM64,
                                 -> return@McpTool McpToolResult(
-                                    "The kodee-native VM binary for ${nativePlatform!!.pretty} is built, but launching " +
+                                    "The kodee-native VM binary for ${nativePlatform.pretty} is built, but launching " +
                                             "it is not wired up yet. Run the module on a supported platform instead " +
                                             "(--platform iosSimulatorArm64 for iOS).",
                                     isError = true,
@@ -309,7 +313,7 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                                         "Restart it cold: ./kotlin kodee-daemon stop, then kodee_app_start again.",
                                 isError = true,
                             )
-                        McpToolResult(
+                        return@McpTool McpToolResult(
                             "$doc\n(the daemon also compiles every save by itself; this was a forced synchronous wave — " +
                                     "per-unit 'errors' carries the full compiler diagnostics of a RED unit, 'warnings' the warnings)",
                         )
