@@ -157,7 +157,7 @@ internal object KodeeNativeHotRun {
         workingDir: Path,
         consolePort: Int = DEFAULT_NATIVE_CONSOLE_PORT,
     ) {
-        cliContext.processRunner.runProcess(
+        val result = cliContext.processRunner.runProcess(
             workingDir = workingDir,
             command = buildList {
                 add(plan.binaryPath.absolutePathString())
@@ -170,6 +170,13 @@ internal object KodeeNativeHotRun {
             outputMode = ProcessOutputMode.Inherit, // safe because the progress widget is hidden for run tasks
             input = ProcessInput.Inherit,
         )
+        if (result.exitCode.value != 0) {
+            // the app process died on its own — a crash must not exit the run looking like success
+            userReadableError(
+                "The application exited with code ${result.exitCode.value} — it most likely crashed " +
+                        "(the stack traces printed above are the reason).",
+            )
+        }
     }
 
     // ---------------------------------------------------------------- flow artifacts

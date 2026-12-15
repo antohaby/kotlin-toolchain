@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.apache.maven.artifact.versioning.ComparableVersion
 import org.jetbrains.amper.cli.context.ProjectCliContext
 import org.jetbrains.amper.cli.userReadableError
+import org.jetbrains.amper.kodee.KodeeCrashReports
 import org.jetbrains.amper.kodee.KodeeNativeRunPlan
 import org.jetbrains.amper.processes.output.ProcessOutputMode
 import java.nio.file.Files
@@ -68,6 +69,8 @@ internal object KodeeIosAppRunner {
         val bundleId: String,
         val kirDir: Path,
         val appJob: kotlinx.coroutines.Job,
+        private val appExit: kotlinx.coroutines.CompletableDeferred<Int>,
+        private val launchedAtMs: Long,
     ) {
         /** Terminates the app on the simulator and stops the loops. Idempotent. */
         suspend fun stop() {
@@ -82,6 +85,42 @@ internal object KodeeIosAppRunner {
                 // 'found nothing to terminate' when the app already died — nothing to do
             }
         }
+
+        /**
+         * Fails the run once the console attach ended on its own (Ctrl-C cancels the command
+         * scope instead, so reaching here means nobody interrupted the CLI): a self-exited
+         * app means the run is over abnormally — with a hot reload, usually a crash — and
+         * an agent (or script) watching the exit code must not read a clean 0 out of it.
+         * `simctl launch --console` exits 0 even when the app crashes, so the attach code
+         * carries no signal; the macOS crash report does, but its writer is asynchronous
+         * and can land a few seconds after the attach saw the process die — poll for it.
+         */
+        suspend fun failIfCrashed() {
+            val attachExitCode = appExit.await()
+            logger.debug("The console attach ended on its own (code {})", attachExitCode)
+            val crashReport = awaitCrashReport(launchedAtMs)
+            val report = if (crashReport != null) {
+                "Crash report: $crashReport"
+            } else {
+                "No kodee-native crash report found in ${crashReportsDir()} — the macOS writer can lag a few " +
+                        "seconds, or the app exited without crashing; check for one before assuming anything."
+            }
+            userReadableError(
+                "The app process exited on its own — it most likely crashed (the stack traces printed above " +
+                        "are the reason). $report\n" +
+                        "The hot compiler daemons stay warm: fix the code and re-run.",
+            )
+        }
+    }
+
+    /** The newest kodee-native crash report written at/after [sinceMs], polling briefly for
+     *  the asynchronous macOS report writer before giving up. */
+    private suspend fun awaitCrashReport(sinceMs: Long, attempts: Int = 10, intervalMs: Long = 500): Path? {
+        repeat(attempts) {
+            KodeeCrashReports.newestSince(crashReportsDir(), sinceMs)?.let { found -> return found }
+            delay(intervalMs)
+        }
+        return null
     }
 
     suspend fun runOnIosSimulator(
@@ -92,6 +131,10 @@ internal object KodeeIosAppRunner {
     ) {
         val session = launchOnIosSimulator(cliContext, plan, moduleName, consolePort, outputListener = null)
         session.appJob.join()
+        // the attach ended on its own: the app process is gone. (Ctrl-C cancels the command
+        // scope — join then throws — so this only runs when the app died.) Report it, and
+        // fail the run when it crashed: it used to exit 0 with no message at all.
+        session.failIfCrashed()
         // the app outlives the CLI process (simctl launches it into the simulator), like the
         // regular `run` on iOS; the daemons stay hot
     }
@@ -124,10 +167,12 @@ internal object KodeeIosAppRunner {
         val appScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
         )
-        val appJob = appScope.launch { runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan, consolePort, outputListener) }
+        val appExit = kotlinx.coroutines.CompletableDeferred<Int>()
+        val launchedAtMs = System.currentTimeMillis()
+        val appJob = appScope.launch { appExit.complete(runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan, consolePort, outputListener)) }
         val syncJob = appScope.launch { syncKirLoop(plan, kirDir) }
         val relayJob = appScope.launch { diagnosticsRelayLoop(plan) }
-        return IosAppSession(cliContext, device, bundleId, kirDir, appJob).also {
+        return IosAppSession(cliContext, device, bundleId, kirDir, appJob, appExit, launchedAtMs).also {
             // the session's stop() must take the helper loops down with the app attach
             it.appJob.invokeOnCompletion { syncJob.cancel(); relayJob.cancel() }
         }
@@ -297,8 +342,8 @@ internal object KodeeIosAppRunner {
         plan: KodeeNativeRunPlan,
         consolePort: Int,
         outputListener: org.jetbrains.amper.processes.output.ProcessOutputListener?,
-    ) {
-        cliContext.processRunner.runProcess(
+    ): Int {
+        val result = cliContext.processRunner.runProcess(
             workingDir = kotlin.io.path.Path("."),
             command = buildList {
                 add(XCRUN); add("simctl"); add("launch")
@@ -314,6 +359,7 @@ internal object KodeeIosAppRunner {
             // session log — its stdout is the JSON-RPC protocol stream and must stay clean
             outputMode = if (outputListener != null) ProcessOutputMode.listen(outputListener) else ProcessOutputMode.Inherit,
         )
+        return result.exitCode.value
     }
 
     /**
@@ -391,3 +437,7 @@ internal object KodeeIosAppRunner {
 }
 
 private val logger = org.slf4j.LoggerFactory.getLogger("kodee-ios")
+
+/** macOS writes the kodee-native app's crash reports here (`kodee-native-<ts>.ips`). */
+private fun crashReportsDir(): Path =
+    kotlin.io.path.Path(System.getProperty("user.home"), "Library/Logs/DiagnosticReports")
