@@ -58,23 +58,47 @@ internal object KodeeIosAppRunner {
     internal data class SimulatorDevice(val udid: String, val name: String, val runtimeVersion: String, val booted: Boolean)
 
     /**
-     * One kodee-native app running on an iOS simulator: the launch job (the simctl
-     * --console attach), the KIR sync loop and the compile-diagnostics relay — plus
-     * everything [stop] needs. [runOnIosSimulator] blocks on it; the MCP server keeps it
+     * One kodee-native app running on an iOS simulator — possibly across SEVERAL
+     * generations: the needs-relink flow reinstalls the binary and relaunches the
+     * app when a hot edit introduces externals the glue did not serve (the VM
+     * refuses the reload and keeps the previous code; see [syncKirLoop]). The
+     * session owns the CURRENT generation's console attach ([currentJob], whose
+     * KIR lives at [currentKirDir]), the KIR sync loop and the diagnostics relay.
+     * [runOnIosSimulator] blocks on [sessionEnd]; the MCP server keeps the session
      * and stops it on demand.
      */
     internal class IosAppSession internal constructor(
         private val cliContext: ProjectCliContext,
         private val device: SimulatorDevice,
         val bundleId: String,
-        val kirDir: Path,
-        val appJob: kotlinx.coroutines.Job,
-        private val appExit: kotlinx.coroutines.CompletableDeferred<Int>,
         private val launchedAtMs: Long,
     ) {
+        /**
+         * Generation counter, bumped BEFORE a relaunch so the retiring attach's exit
+         * does not end the session (its completion checks it is still the latest).
+         */
+        internal val generation = java.util.concurrent.atomic.AtomicInteger(0)
+
+        /** completes with the CURRENT generation's attach exit code — the run ends here */
+        internal val sessionEnd = kotlinx.coroutines.CompletableDeferred<Int>()
+
+        /** the current generation's console-attach job and its KIR dir (relaunch swaps them) */
+        @Volatile
+        internal var currentJob: kotlinx.coroutines.Job? = null
+            internal set
+
+        @Volatile
+        internal var currentKirDir: Path? = null
+            internal set
+
+        /** the sync + relay loops, cancelled by [stop] together with the attach */
+        internal val helperJobs = ArrayList<kotlinx.coroutines.Job>()
+
         /** Terminates the app on the simulator and stops the loops. Idempotent. */
         suspend fun stop() {
-            appJob.cancel()
+            currentJob?.cancel()
+            for (job in helperJobs) job.cancel()
+            sessionEnd.cancel()
             try {
                 cliContext.processRunner.runProcess(
                     workingDir = kotlin.io.path.Path("."),
@@ -96,7 +120,7 @@ internal object KodeeIosAppRunner {
          * and can land a few seconds after the attach saw the process die — poll for it.
          */
         suspend fun failIfCrashed() {
-            val attachExitCode = appExit.await()
+            val attachExitCode = sessionEnd.await()
             logger.debug("The console attach ended on its own (code {})", attachExitCode)
             val crashReport = awaitCrashReport(launchedAtMs)
             val report = if (crashReport != null) {
@@ -128,12 +152,14 @@ internal object KodeeIosAppRunner {
         plan: KodeeNativeRunPlan,
         moduleName: String,
         consolePort: Int = KodeeNativeHotRun.DEFAULT_NATIVE_CONSOLE_PORT,
+        onNeedsRelink: (suspend (missingExternals: List<String>) -> Boolean)? = null,
     ) {
-        val session = launchOnIosSimulator(cliContext, plan, moduleName, consolePort, outputListener = null)
-        session.appJob.join()
-        // the attach ended on its own: the app process is gone. (Ctrl-C cancels the command
-        // scope — join then throws — so this only runs when the app died.) Report it, and
-        // fail the run when it crashed: it used to exit 0 with no message at all.
+        val session = launchOnIosSimulator(cliContext, plan, moduleName, consolePort, outputListener = null, onNeedsRelink)
+        // the session ends when the CURRENT app generation's attach exits on its own
+        // (Ctrl-C cancels the command scope — the await then throws — so this only
+        // runs when the app died). Report it, and fail the run when it crashed: it
+        // used to exit 0 with no message at all.
+        session.sessionEnd.await()
         session.failIfCrashed()
         // the app outlives the CLI process (simctl launches it into the simulator), like the
         // regular `run` on iOS; the daemons stay hot
@@ -144,6 +170,13 @@ internal object KodeeIosAppRunner {
      * console attach runs as a child job whose output goes to [outputListener] when given
      * (the MCP server captures it — its stdout is the JSON-RPC protocol stream and must stay
      * clean; the foreground `run` passes null and inherits the terminal).
+     *
+     * [onNeedsRelink] arms the needs-relink flow: when the VM refuses a hot reload whose
+     * module references externals the glue does not serve (it keeps the previous code and
+     * says what is missing via a marker file the sync loop polls), the callback regenerates
+     * the glue slice and relinks the binary; on true, the app is REINSTALLED and relaunched
+     * with the fresh glue and the refused module applies on the next sync. Null (the MCP
+     * flow currently) leaves the refusal logged but not relinked.
      */
     internal suspend fun launchOnIosSimulator(
         cliContext: ProjectCliContext,
@@ -151,31 +184,69 @@ internal object KodeeIosAppRunner {
         moduleName: String,
         consolePort: Int,
         outputListener: org.jetbrains.amper.processes.output.ProcessOutputListener?,
+        onNeedsRelink: (suspend (missingExternals: List<String>) -> Boolean)? = null,
     ): IosAppSession {
         val bundleId = bundleIdOf(cliContext, moduleName)
         val device = selectAndBootIphoneSimulator(cliContext)
-        val appPath = packageApp(plan, bundleId, moduleName)
-        installApp(cliContext, device.udid, appPath)
-
-        // the INSTALLED copy of the bundle, inside the simulator's on-disk device storage
-        val installedApp = appContainerOf(cliContext, device.udid, bundleId)
-        val kirDir = installedApp.resolve("kir")
-        kirDir.createDirectories()
-        seedKir(plan, kirDir)
-
-        logger.info("Launching '$bundleId' on '${device.name}' (KIR synced live into $kirDir, console on http://localhost:$consolePort)")
+        val session = IosAppSession(cliContext, device, bundleId, System.currentTimeMillis())
         val appScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
         )
-        val appExit = kotlinx.coroutines.CompletableDeferred<Int>()
-        val launchedAtMs = System.currentTimeMillis()
-        val appJob = appScope.launch { appExit.complete(runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan, consolePort, outputListener)) }
-        val syncJob = appScope.launch { syncKirLoop(plan, kirDir) }
-        val relayJob = appScope.launch { diagnosticsRelayLoop(plan) }
-        return IosAppSession(cliContext, device, bundleId, kirDir, appJob, appExit, launchedAtMs).also {
-            // the session's stop() must take the helper loops down with the app attach
-            it.appJob.invokeOnCompletion { syncJob.cancel(); relayJob.cancel() }
+
+        /** install the (possibly relinked) binary and seed the app container with current KIR */
+        suspend fun installGeneration(): Path {
+            val appPath = packageApp(plan, bundleId, moduleName)
+            installApp(cliContext, device.udid, appPath)
+            // the INSTALLED copy of the bundle, inside the simulator's on-disk device
+            // storage — the container path can change across reinstalls, so the KIR
+            // dir must be re-resolved per generation
+            val installedApp = appContainerOf(cliContext, device.udid, bundleId)
+            val kirDir = installedApp.resolve("kir")
+            kirDir.createDirectories()
+            seedKir(plan, kirDir)
+            return kirDir
         }
+
+        /** the console attach for one generation; its exit ends the session when no newer generation started */
+        fun launchAttach(kirDir: Path): kotlinx.coroutines.Job {
+            val myGen = session.generation.incrementAndGet()
+            return appScope.launch {
+                val code = runConsoleApp(cliContext, device.udid, bundleId, kirDir, plan, consolePort, outputListener)
+                if (myGen == session.generation.get()) session.sessionEnd.complete(code)
+            }
+        }
+
+        /** the needs-relink relaunch: the fresh binary goes in, the app restarts on it */
+        suspend fun relaunchGeneration() {
+            session.generation.incrementAndGet() // the retiring attach must not end the session
+            try {
+                cliContext.processRunner.runProcess(
+                    workingDir = kotlin.io.path.Path("."),
+                    command = listOf(XCRUN, "simctl", "terminate", device.udid, bundleId),
+                    outputMode = ProcessOutputMode.capture(),
+                )
+            } catch (expected: Exception) {
+                // 'found nothing to terminate' when the app already died — nothing to do
+            }
+            session.currentJob?.join() // let the retiring console attach drain
+            val kirDir = installGeneration()
+            logger.info("Relaunched '$bundleId' with the relinked binary (KIR synced live into $kirDir)")
+            session.currentJob = launchAttach(kirDir)
+            session.currentKirDir = kirDir
+        }
+
+        val firstKirDir = installGeneration()
+        logger.info("Launching '$bundleId' on '${device.name}' (KIR synced live into $firstKirDir, console on http://localhost:$consolePort)")
+        session.currentKirDir = firstKirDir
+        session.currentJob = launchAttach(firstKirDir)
+        session.helperJobs += appScope.launch { syncKirLoop(plan, session, onNeedsRelink) { relaunchGeneration() } }
+        session.helperJobs += appScope.launch { diagnosticsRelayLoop(plan) }
+        // the session ends with the last attach: take the helper loops down with it
+        session.sessionEnd.invokeOnCompletion {
+            session.currentJob?.cancel()
+            for (job in session.helperJobs) job.cancel()
+        }
+        return session
     }
 
     // ---------------------------------------------------------------- bundle
@@ -306,9 +377,26 @@ internal object KodeeIosAppRunner {
      * inside the simulator picks the copy up. Moves are atomic so the VM never reads a
      * half-written dump.
      */
-    private suspend fun syncKirLoop(plan: KodeeNativeRunPlan, kirDir: Path) {
+    /**
+     * The KIR sync loop: carries fresh daemon dumps into the running app's container
+     * and drives the needs-relink flow — when the VM refuses a reload (its module
+     * references externals the glue does not serve; the app keeps the previous code
+     * instead of crashing), the VM leaves the marker (KodeeNeedsRelink.MARKER_NAME)
+     * in the KIR dir; the loop reads the missing externals, asks [onNeedsRelink] to
+     * regenerate the slice + relink, and hands the app its next generation via
+     * [relaunch]. The refused module needs no re-sync: its dump is already in the
+     * container, and the fresh app cold-loads it with the new glue serving the
+     * externals.
+     */
+    private suspend fun syncKirLoop(
+        plan: KodeeNativeRunPlan,
+        session: IosAppSession,
+        onNeedsRelink: (suspend (missingExternals: List<String>) -> Boolean)?,
+        relaunch: suspend () -> Unit,
+    ) {
         val lastStamp = HashMap<Path, Pair<Long, Long>>()
         while (currentCoroutineContext().isActive) {
+            val kirDir = session.currentKirDir ?: break
             for (artifact in plan.kirArtifacts) {
                 val stamp = stampOf(artifact) ?: continue
                 if (lastStamp[artifact] == stamp) continue
@@ -318,6 +406,35 @@ internal object KodeeIosAppRunner {
                 artifact.copyTo(temp, overwrite = true)
                 temp.moveTo(target, REPLACE_EXISTING, ATOMIC_MOVE)
                 logger.info("Synced ${artifact.name} into the app bundle")
+            }
+            val marker = kirDir.resolve(org.jetbrains.amper.kodee.KodeeNeedsRelink.MARKER_NAME)
+            if (java.nio.file.Files.exists(marker)) {
+                val missing = try {
+                    org.jetbrains.amper.kodee.KodeeNeedsRelink.parseMarker(marker.readText())
+                } catch (expected: Exception) {
+                    emptyList()
+                }
+                java.nio.file.Files.deleteIfExists(marker)
+                if (missing.isEmpty()) {
+                    logger.warn("The app left an unreadable needs-relink marker — ignoring it")
+                } else {
+                    logger.warn("The app refused a hot reload — externals missing from the native glue:")
+                    for (m in missing) logger.warn("    $m")
+                    if (onNeedsRelink == null) {
+                        logger.error(
+                            "Relink is not wired for this session — the app keeps the previous code. " +
+                                    "Re-run to pick the externals up.",
+                        )
+                    } else if (onNeedsRelink.invoke(missing)) {
+                        logger.info("The relink succeeded — restarting the app with the new glue")
+                        relaunch()
+                    } else {
+                        logger.error(
+                            "The relink failed — the app keeps the previous code. " +
+                                    "Fix the errors above and re-run; the refused edit is still on disk.",
+                        )
+                    }
+                }
             }
             delay(SYNC_INTERVAL_MS.milliseconds)
         }

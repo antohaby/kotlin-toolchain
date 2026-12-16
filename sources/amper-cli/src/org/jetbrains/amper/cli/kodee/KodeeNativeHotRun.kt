@@ -94,6 +94,14 @@ internal object KodeeNativeHotRun {
         val artifacts: FlowArtifacts,
         val glue: KodeeGlueGenerator.Result,
         val consoleKlibs: List<Path>,
+        /**
+         * The needs-relink relink: regenerate the glue slice from the daemon's CURRENT
+         * dumps (which reference the new externals) and relink the VM binary — true on
+         * success. Wired into the app runner's sync loop: when the VM refuses a reload
+         * whose module references glue-missing externals, the app runner calls this,
+         * then reinstalls + relaunches the app with the fresh binary.
+         */
+        val relinkForNewExternals: suspend (missingExternals: List<String>) -> Boolean,
     )
 
     /** The whole kodee-native startup pipeline up to (but excluding) the app launch. */
@@ -115,7 +123,39 @@ internal object KodeeNativeHotRun {
         val companionGlue = ensureCompanionGlue(plan, artifacts, cliContext)
         val glue = generateGlueSlice(plan, companionGlue)
         ensureBinary(plan, glue, companionGlue, vmLib, artifacts, cliContext, consoleKlibs)
-        return NativeSession(plan, artifacts, glue, consoleKlibs)
+
+        // the slice text of the last successful build — a relink that changes nothing
+        // cannot serve the refused externals, so it must not relaunch the app
+        var lastSliceGlue = glue.glue
+        val relinkForNewExternals: suspend (List<String>) -> Boolean = { missing ->
+            logger.info(
+                "A hot edit needs new native glue — regenerating the slice and relinking the VM binary. Missing externals:",
+            )
+            for (m in missing) logger.info("    $m")
+            try {
+                // the companion glue is content-cached: this is all hits, and the slice
+                // regenerates from the daemon's CURRENT dumps, which reference the new
+                // externals — the fingerprint changes and ensureBinary relinks
+                val companionGlueNow = ensureCompanionGlue(plan, artifacts, cliContext)
+                val glueNow = generateGlueSlice(plan, companionGlueNow)
+                if (glueNow.glue == lastSliceGlue) {
+                    logger.error(
+                        "The regenerated glue slice did not change — these externals cannot be served by a " +
+                                "relink (a glue-shape failure, kodee-native/docs/BACKLOG.md S1-S12). The app keeps " +
+                                "the previous code.",
+                    )
+                    false
+                } else {
+                    lastSliceGlue = glueNow.glue
+                    ensureBinary(plan, glueNow, companionGlueNow, vmLib, artifacts, cliContext, consoleKlibs)
+                    true
+                }
+            } catch (t: Throwable) {
+                logger.error("The relink failed: {}", t.toString())
+                false
+            }
+        }
+        return NativeSession(plan, artifacts, glue, consoleKlibs, relinkForNewExternals)
     }
 
     suspend fun run(
@@ -139,7 +179,10 @@ internal object KodeeNativeHotRun {
             // install it on a simulator and stream its console while a sync loop carries fresh
             // KIR dumps into the app container
             Platform.IOS_SIMULATOR_ARM64 ->
-                KodeeIosAppRunner.runOnIosSimulator(cliContext, plan, module.userReadableName, consolePort)
+                KodeeIosAppRunner.runOnIosSimulator(
+                    cliContext, plan, module.userReadableName, consolePort,
+                    onNeedsRelink = session.relinkForNewExternals,
+                )
             // device and other Apple simulators build fine but have no launch wiring yet
             // (signing and provisioning for devices; a runner per Apple simulator family)
             Platform.IOS_ARM64, Platform.IOS_X64,

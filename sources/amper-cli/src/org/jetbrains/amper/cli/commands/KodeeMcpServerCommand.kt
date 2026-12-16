@@ -216,6 +216,7 @@ internal class KodeeMcpServerCommand : AmperProjectAwareCommand(name = "kodee-mc
                             Platform.IOS_SIMULATOR_ARM64 -> {
                                 iosSession = KodeeIosAppRunner.launchOnIosSimulator(
                                     cliContext, session.plan, targetModule.userReadableName, port, appOutput,
+                                    onNeedsRelink = session.relinkForNewExternals,
                                 )
                             }
                             // device and other Apple simulators have no launch wiring yet (mirrors
