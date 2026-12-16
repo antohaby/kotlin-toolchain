@@ -37,11 +37,11 @@ object KodeeGlueCache {
 
     /**
      * Bump when ANY glue-producing tool's output semantics change — the glue generator,
-     * the dumper's surface walk, klib2kir — part of every cache key. v2 = the dumper's
-     * expect-declaration skip in surfaceDescriptors (expect classes/funs/properties
-     * previously produced glue that could not compile on a platform target).
+     * the dumper's surface walk, klib2kir — part of every cache key. v2 = expect-decl
+     * skip; v3 = the surface walk also skips protected members and enum synthetic
+     * accessors, and the per-artifact -Xopt-in table rides the compiles.
      */
-    const val GENERATOR_VERSION = 2
+    const val GENERATOR_VERSION = 3
 
     /** One built companion glue klib: the klib file + the object the slice's entry inits. */
     data class GlueKlib(val klib: Path, val entryObject: String)
@@ -106,8 +106,10 @@ object KodeeGlueCache {
      * konanc rejects opt-in-protected calls with ERROR-level "this API is experimental").
      * Per-ARTIFACT (not global): an -Xopt-in marker must resolve in the compile's
      * classpath, and only that klib's own -l set is guaranteed to carry it. The androidx
-     * "likely to change" markers (collection/components-resources/graphics-shapes) still
-     * need their exact FQs extracted — those klibs fall back until then (BACKLOG S3).
+     * "likely to change" markers (collection/components-resources/graphics-shapes/
+     * ui-backhandler) still need their exact FQs extracted — those klibs fall back
+     * until then (BACKLOG S3). CHANGES TO THIS TABLE DO NOT INVALIDATE CACHED VERDICTS:
+     * bump [GENERATOR_VERSION] (or delete the failed entries) so a klib retries.
      */
     private val ARTIFACT_OPT_INS = mapOf(
         "atomicfu" to ["kotlinx.atomicfu.ExperimentalAtomicfu"],
@@ -119,8 +121,13 @@ object KodeeGlueCache {
             "kotlinx.coroutines.FlowPreview",
             "kotlinx.coroutines.DelicateCoroutinesApi",
         ],
-        // interop-touching surfaces (skiko, ui-uikit) call cinterop-marked decls
-        "skiko" to ["kotlinx.cinterop.ExperimentalForeignApi", "kotlinx.cinterop.UnsafeNumberApi"],
+        // interop-touching surfaces (skiko, ui-uikit) call cinterop-marked decls; skiko
+        // also reaches its internal-API family (InteropScope.virtualInt &c.)
+        "skiko" to [
+            "kotlinx.cinterop.ExperimentalForeignApi",
+            "kotlinx.cinterop.UnsafeNumberApi",
+            "org.jetbrains.skiko.SkikoInternalAPI",
+        ],
         "ui-uikit" to ["kotlinx.cinterop.ExperimentalForeignApi", "kotlinx.cinterop.UnsafeNumberApi"],
     )
 
