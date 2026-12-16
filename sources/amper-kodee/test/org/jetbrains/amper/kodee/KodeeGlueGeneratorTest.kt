@@ -221,4 +221,101 @@ class KodeeGlueGeneratorTest {
         assertTrue(result.wrapperCount > 0)
         assertTrue(result.glue.split("ExtTable.regGen(\"").drop(1).none { it.startsWith("ui.palette.") })
     }
+
+    @Test
+    fun `class refs branch on the object marker`() {
+        // kind=class lines carry the object=1|0 flavor (dumper 2026-12-16): object-kind
+        // classes (companions, object declarations, Unit) are VALUE expressions and
+        // register their instance (regGenObj — the getobject receiver that serves ObjC
+        // statics: the live probe showed `UIView.setAnimationsEnabled(false)` resolves to
+        // the Meta MEMBER key with the Companion as its receiver); every other
+        // class-like declaration (plain classes, Metas, interfaces/protocols, C structs,
+        // enum classes) is a TYPE and registers its KClass reference (regGenClass — the
+        // registry the VM's isExternalInstance consults, replacing the simpleName
+        // fallback that answers false for every ObjC protocol). An ABSENT marker means an
+        // old dump: it must keep the v0 behavior (regGenObj for every kind=class line, so
+        // a plain-class reference fails the glue build LOUDLY rather than a companion
+        // being silently misclassified as a bare class ref, which would break statics
+        // receivers without a compile error).
+        val result = KodeeGlueGenerator.generate(
+            listOf(resource("glue/class-refs.surface.kir")),
+            userModules = emptySet(),
+        )
+
+        val glue = result.glue
+        // object-kind: the instance (value expressions)
+        assertTrue("ExtTable.regGenObj(\"platform.UIKit.UIView.Companion\") { platform.UIKit.UIView.Companion }" in glue)
+        assertTrue("ExtTable.regGenObj(\"kotlin.Unit\") { kotlin.Unit }" in glue)
+        // plain classes / Metas: compiled type-test lambdas (NOT KClass — on Kotlin/Native
+        // KClass.isInstance answers false for ObjC classes and throws for protocols)
+        assertTrue("ExtTable.regGenClass(\"platform.UIKit.UIView\") { v -> v is platform.UIKit.UIView }" in glue)
+        assertTrue("ExtTable.regGenClass(\"platform.UIKit.UIViewMeta\") { v -> v is platform.UIKit.UIViewMeta }" in glue)
+        // an UNMARKED kind=class line (old dump) keeps the v0 emission
+        assertTrue("ExtTable.regGenObj(\"legacy.Frozen\") { legacy.Frozen }" in glue)
+        assertTrue("ExtTable.regGenClass(\"legacy.Frozen\")" !in glue)
+        // inventory mirrors the emission (the differential gate's key set)
+        assertTrue(result.regGenObjKeys.containsAll(listOf("platform.UIKit.UIView.Companion", "kotlin.Unit", "legacy.Frozen")))
+        assertTrue(result.regGenClassKeys.containsAll(listOf("platform.UIKit.UIView", "platform.UIKit.UIViewMeta")))
+        // the ObjC statics wrapper itself rides the ordinary MEMBER rail, unchanged:
+        // owner=<X>Meta, no recv — the probe-proved resolution shape
+        assertTrue("ExtTable.regGen(\"platform.UIKit.UIViewMeta::setAnimationsEnabled(kotlin.Boolean)\")" in glue)
+    }
+
+    @Test
+    fun `per-klib glue klib mode emits a named object and no binary entry`() {
+        // A per-klib COMPANION GLUE klib (the cold-link wiring): the object gets a
+        // unique name per klib (the per-project slice's entry calls it), and there
+        // is NO `fun main` in it — the slice owns the only entry of the binary.
+        val result = KodeeGlueGenerator.generate(
+            listOf(resource("glue/class-refs.surface.kir")),
+            userModules = emptySet(),
+            options = KodeeGlueGenerator.GlueOptions(
+                objectName = "GlueUIKit",
+                emitEntry = false,
+            ),
+        )
+
+        val glue = result.glue
+        assertTrue("object GlueUIKit {" in glue)
+        assertTrue("fun main(" !in glue) // the slice's entry inits it; never an entry of its own
+        assertTrue("ExtTable.regGenClass(\"platform.UIKit.UIView\") { v -> v is platform.UIKit.UIView }" in glue)
+        assertTrue("ExtTable.regGenObj(\"platform.UIKit.UIView.Companion\") { platform.UIKit.UIView.Companion }" in glue)
+    }
+
+    @Test
+    fun `slice mode skips companion-served keys and lists companion inits in the entry`() {
+        // The per-project SLICE: keys already served by a per-klib companion glue
+        // klib must NOT be emitted again (double registration would also double the
+        // wrapper code), and the binary entry inits every companion glue object
+        // BEFORE the slice's own GeneratedGlue.
+        val result = KodeeGlueGenerator.generate(
+            listOf(resource("glue/class-refs.surface.kir")),
+            userModules = emptySet(),
+            options = KodeeGlueGenerator.GlueOptions(
+                klibGlueObjects = listOf("GlueUIKit", "GlueKtor"),
+                excludeKeys = setOf(
+                    "platform.UIKit.UIView",
+                    "platform.UIKit.UIViewMeta::setAnimationsEnabled(kotlin.Boolean)",
+                ),
+            ),
+        )
+
+        val glue = result.glue
+        // companion-served keys: neither re-registered nor re-inventoried
+        assertTrue("ExtTable.regGenClass(\"platform.UIKit.UIView\")" !in glue)
+        assertTrue("ExtTable.regGen(\"platform.UIKit.UIViewMeta::setAnimationsEnabled(kotlin.Boolean)\")" !in glue)
+        assertTrue("platform.UIKit.UIView" !in result.regGenClassKeys)
+        // everything NOT excluded is still served by the slice
+        assertTrue("ExtTable.regGenClass(\"platform.UIKit.UIViewMeta\")" in glue)
+        assertTrue("ExtTable.regGenObj(\"kotlin.Unit\")" in glue)
+        // the exclusion is reported as a skip (reviewable, not silent)
+        assertTrue(result.skipped.any { pair -> pair.first == "platform.UIKit.UIView" })
+        // the entry: companions first, then the slice, then bootMain
+        val entry = glue.substringAfter("fun main(args: Array<String>) {")
+        assertTrue("GlueUIKit.init()" in entry)
+        assertTrue("GlueKtor.init()" in entry)
+        assertTrue("GeneratedGlue.init()" in entry)
+        assertTrue("bootMain(args)" in entry)
+        assertTrue(entry.indexOf("GlueUIKit.init()") < entry.indexOf("GeneratedGlue.init()"))
+    }
 }

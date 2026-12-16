@@ -91,6 +91,13 @@ object GeneratedGlue {
     }
 }
 
+/** The binary's entry: registers the generated glue BEFORE the VM boots (the
+ * ExtTable must serve external calls while modules load), then hands over. */
+fun main(args: Array<String>) {
+    GeneratedGlue.init()
+    bootMain(args)
+}
+
 private fun g_1(k: kodee.vm.Kodee, f: kodee.vm.Frame, b: Int, n: Int, dst: Int): Any? {
     return Any()
 }

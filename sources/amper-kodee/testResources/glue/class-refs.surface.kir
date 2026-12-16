@@ -1,0 +1,6 @@
+(ext id=100000 kind=class fq="platform.UIKit.UIView" object=0)
+(ext id=100001 kind=class fq="platform.UIKit.UIView.Companion" object=1)
+(ext id=100002 kind=class fq="platform.UIKit.UIViewMeta" object=0)
+(ext id=100003 kind=fun owner="platform.UIKit.UIViewMeta" name="setAnimationsEnabled" params=[kotlin.Boolean] ret="kotlin.Unit" flags=[])
+(ext id=100004 kind=class fq="kotlin.Unit" object=1)
+(ext id=100005 kind=class fq="legacy.Frozen")

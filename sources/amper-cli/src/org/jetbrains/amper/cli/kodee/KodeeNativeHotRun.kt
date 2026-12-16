@@ -16,6 +16,7 @@ import org.jetbrains.amper.frontend.Platform
 import org.jetbrains.amper.frontend.isDescendantOf
 import kotlin.io.path.Path
 import org.jetbrains.amper.jvm.getDefaultJdkInCommand
+import org.jetbrains.amper.kodee.KodeeGlueCache
 import org.jetbrains.amper.kodee.KodeeGlueGenerator
 import org.jetbrains.amper.kodee.KodeeNativeDaemonManager
 import org.jetbrains.amper.kodee.KodeeNativeModulePlan
@@ -52,8 +53,14 @@ import kotlin.time.Duration.Companion.minutes
  *     DUMP their KIR (and compose-transform it, when the module composes),
  *  3. ensure a resident hotdump daemon per hot module — one warm konanc process re-dumping the
  *     module's KIR after every save, reused across `kotlin run --kodee` invocations,
- *  4. generate the glue from the union of the dumps and link the VM binary — cached by the glue
- *     shape, so only ABI-breaking app edits pay the link (~1-2 min); body edits reuse it,
+ *  4. assemble the glue: per-klib COMPANION glue klibs from the cold-link cache
+ *     (content-hash keyed per klib + target + generator version, shared across projects
+ *     — KodeeGlueCache) plus the per-project SLICE generated from the union of the dumps
+ *     (static-module seams, compose surfaces, everything the companion glue does not
+ *     serve), and link the VM binary from the vm-lib + companion glue + the slice —
+ *     cached by shape, so only slice-shape-breaking app edits pay the link (~1-2 min);
+ *     an edit that starts calling a NEW library symbol the companion glue already
+ *     covers pays nothing at all,
  *  5. run the binary with `--kir <chain> --watch`: saves go live in ~0.15 s + ~0.2 s poll.
  *
  * The daemons survive the CLI process (`kotlin kodee-daemon` reports and stops them). The
@@ -102,9 +109,12 @@ internal object KodeeNativeHotRun {
         val artifacts = resolveArtifacts(cliContext)
         val plan = buildPlan(cliContext, model, module, platform, artifacts)
         ensureDaemon(plan, artifacts)
-        val glue = generateGlue(plan)
+        // the console klibs come FIRST: the vm-lib build links them too
         val consoleKlibs = ensureKtorKlibs(cliContext, artifacts.kodeeNativeRepo, plan.targetName)
-        ensureBinary(plan, glue, artifacts, cliContext, consoleKlibs)
+        val vmLib = ensureVmLib(plan, artifacts, cliContext)
+        val companionGlue = ensureCompanionGlue(plan, artifacts, cliContext)
+        val glue = generateGlueSlice(plan, companionGlue)
+        ensureBinary(plan, glue, companionGlue, vmLib, artifacts, cliContext, consoleKlibs)
         return NativeSession(plan, artifacts, glue, consoleKlibs)
     }
 
@@ -495,18 +505,252 @@ internal object KodeeNativeHotRun {
     private fun klibArtifactId(fileName: String): String =
         Regex("""^(.*)-\d+\.\d+\.\d+(-cinterop-.*)?\.klib$""").find(fileName)?.groupValues?.get(1) ?: fileName
 
-    private fun generateGlue(plan: KodeeNativeRunPlan): KodeeGlueGenerator.Result {
+    /**
+     * The per-project SLICE: glue for what the hot modules' KIR dumps reference that the
+     * companion glue klibs do NOT serve — static-module seams (`infra::runApp`), user
+     * modules' own declarations (skipped: resolved in-VM), compose surfaces (the ext
+     * line carries no composable-ness yet, BACKLOG decision 4) — with every
+     * companion-served key subtracted so nothing registers twice. Its `fun main` is the
+     * binary's entry: it inits every companion glue object, then the slice's own
+     * GeneratedGlue, then hands over to the VM's bootMain.
+     */
+    private fun generateGlueSlice(
+        plan: KodeeNativeRunPlan,
+        companionGlue: KodeeGlueCache.SessionGlue,
+    ): KodeeGlueGenerator.Result {
         val userModules = plan.modules.map { module -> module.moduleName }.toSet()
-        val result = KodeeGlueGenerator.generate(plan.kirArtifacts, userModules)
+        val result = KodeeGlueGenerator.generate(
+            plan.kirArtifacts,
+            userModules,
+            KodeeGlueGenerator.GlueOptions(
+                klibGlueObjects = companionGlue.entryObjects,
+                excludeKeys = companionGlue.excludeKeys,
+            ),
+        )
         plan.glueFile.createParentDirectories()
         plan.glueFile.writeText(result.glue)
         logger.info(
-            "Glue: ${result.wrapperCount} wrapper(s), ${result.skipped.size} skipped " +
-                    "-> ${plan.glueFile.fileName}",
+            "Slice glue: {} wrapper(s), {} skipped; companion glue klibs: {}, slice-served klibs: {} -> {}",
+            result.wrapperCount,
+            result.skipped.size,
+            companionGlue.glueKlibs.size,
+            companionGlue.fallbacks.size,
+            plan.glueFile.fileName,
         )
-        result.skipped.forEach { pair -> logger.debug("kgen: skipped {} — {}", pair.first, pair.second) }
         return result
     }
+
+    // ---------------------------------------------------------------- companion glue (cold link)
+
+    /**
+     * The per-klib companion glue (cold-link wiring, agreed 2026-12-16): every external
+     * klib of the run gets glue covering its FULL PUBLIC SURFACE, generated once per klib
+     * content + target + generator version and cached as a COMPILED klib (KodeeGlueCache)
+     * — later links and other projects reuse it. The glue cache lives in a new workspace
+     * sibling directory by default (KODEE_GLUE_CACHE overrides). The daemon has NO role
+     * here: glue assembly is a one-shot step of this startup pipeline.
+     */
+    private suspend fun ensureCompanionGlue(
+        plan: KodeeNativeRunPlan,
+        artifacts: FlowArtifacts,
+        cliContext: ProjectCliContext,
+    ): KodeeGlueCache.SessionGlue {
+        val root = KodeeGlueCache.cacheRoot(System.getenv("KODEE_GLUE_CACHE"), artifacts.kodeeNativeRepo)
+        logger.info("Companion glue cache: {}", root)
+        val session = KodeeGlueCache.ensure(
+            klibs = plan.binaryKlibs,
+            target = plan.targetName,
+            root = root,
+            dumpSurface = { klib, workDir -> dumpSurface(klib, workDir, plan, artifacts, cliContext) },
+            compileGlueKlib = { glueKt, outKlib, objectName, optIns ->
+                compileGlueKlib(glueKt, outKlib, objectName, optIns, plan, artifacts, cliContext)
+            },
+        )
+        session.glueKlibs.forEach { glue -> logger.info("Companion glue: {} ({})", glue.entryObject, glue.klib.name) }
+        session.fallbacks.forEach { pair ->
+            logger.info("Companion glue slice-served: {} — {}", pair.first, pair.second)
+        }
+        return session
+    }
+
+    /** klib2kir: the klib's public surface as ext-descriptor lines (the .surface.kir). */
+    private suspend fun dumpSurface(
+        klib: Path,
+        workDir: Path,
+        plan: KodeeNativeRunPlan,
+        artifacts: FlowArtifacts,
+        cliContext: ProjectCliContext,
+    ): Path? {
+        val klib2kirJar = artifacts.kodeeNativeRepo.resolve("tools/klib2kir/klib2kir.jar")
+        if (!Files.exists(klib2kirJar)) {
+            userReadableError("No klib2kir.jar at $klib2kirJar — build it: kodee-native/tools/klib2kir/build.sh")
+        }
+        val pluginJar = mavenPluginJar()
+        if (!Files.exists(pluginJar)) {
+            userReadableError("No kodee compiler plugin at $pluginJar — publish it: kodee repo, ./kotlin publish -m compiler-plugin mavenLocal")
+        }
+        val stdlib = sequenceOf(
+            plan.konanDist.resolve("klib/stdlib"),
+            plan.konanDist.resolve("klib/common/stdlib"),
+        ).firstOrNull { Files.exists(it) } ?: plan.konanDist.resolve("klib/stdlib")
+        val surfaceDir = workDir.resolve("kir")
+        val result = cliContext.processRunner.runProcess(
+            workingDir = plan.konanDist,
+            command = buildList {
+                add(artifacts.javaExecutable.absolutePathString())
+                add("-Xmx6g")
+                add("-ea")
+                add("-XX:TieredStopAtLevel=1")
+                add("-Dfile.encoding=UTF-8")
+                add("-cp")
+                add(listOf(
+                    plan.konanDist.resolve("konan/lib/kotlin-native-compiler-embeddable.jar").absolutePathString(),
+                    pluginJar.absolutePathString(),
+                    klib2kirJar.absolutePathString(),
+                ).joinToString(":"))
+                add("klib2kir.MainKt")
+                // the target klib's cross-klib references (coroutines -> atomicfu,
+                // lifecycle -> compose runtime...) bind against its siblings as hidden
+                // session deps — konanc's own link resolves them the same way
+                plan.binaryKlibs.forEach { dep ->
+                    if (dep != klib) {
+                        add("--dep")
+                        add(dep.absolutePathString())
+                    }
+                }
+                add(klib.absolutePathString())
+                add("-o")
+                add(surfaceDir.absolutePathString())
+                add("--stdlib")
+                add(stdlib.absolutePathString())
+            },
+            configureEnvironment = {
+                put("KONAN_HOME", plan.konanDist.absolutePathString())
+                // the session's hidden deps: the dist's cinterop klibs of the TARGET
+                put("KLIB2KIR_PLATFORM_DIR", plan.konanDist.resolve("klib/platform/${plan.targetName}").absolutePathString())
+                put("KODEE_DUMP_EXT_DEFAULTS", "1")
+            },
+            outputMode = ProcessOutputMode.capture(),
+        )
+        if (result.exitCode.value != 0) {
+            logger.info(
+                "klib2kir failed for {} (exit {}): {}",
+                klib.name,
+                result.exitCode.value,
+                result.stderr.ifEmpty { result.stdout }.takeLast(2000),
+            )
+            return null
+        }
+        return Files.list(surfaceDir).use { stream ->
+            stream.filter { path -> path.name.endsWith(".surface.kir") }.findFirst().orElse(null)
+        }
+    }
+
+    /** konanc: compile one companion glue.kt into a library klib against the vm-lib. */
+    private suspend fun compileGlueKlib(
+        glueKt: Path,
+        outKlib: Path,
+        objectName: String,
+        optIns: List<String>,
+        plan: KodeeNativeRunPlan,
+        artifacts: FlowArtifacts,
+        cliContext: ProjectCliContext,
+    ): Boolean {
+        val args = buildList {
+            add("konanc")
+            add(glueKt.absolutePathString())
+            add("-produce")
+            add("library")
+            // the klib's unique_name: every glue klib of one binary must differ (the
+            // linker rejects two libraries with the same unique_name — a plain "glue"
+            // name failed the very first link)
+            add("-module-name")
+            add(objectName)
+            optIns.forEach { marker -> add("-Xopt-in=$marker") }
+            // the whole external klib set: signatures may reference any of them
+            plan.binaryKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
+            add("-l")
+            add(plan.vmLibPath.absolutePathString())
+            plan.composePluginJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
+            plan.composeStubJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
+            plan.composeRuntimeKlib?.let { klib -> add("-friend-modules=${klib.absolutePathString()}") }
+            add("-target")
+            add(plan.targetName)
+            add("-opt")
+            add("-o")
+            add(outKlib.absolutePathString().removeSuffix(".klib"))
+        }
+        val result = cliContext.processRunner.runProcess(
+            workingDir = cliContext.projectRoot.path,
+            command = buildList {
+                add(artifacts.javaExecutable.absolutePathString())
+                add("-Xmx3G")
+                add("-ea")
+                add("-XX:TieredStopAtLevel=1")
+                add("-Dfile.encoding=UTF-8")
+                add("-Dkonan.home=${plan.konanDist.absolutePathString()}")
+                add("--enable-native-access=ALL-UNNAMED")
+                add("-cp")
+                add(plan.konanDist.resolve("konan/lib/kotlin-native-compiler-embeddable.jar").absolutePathString())
+                add("org.jetbrains.kotlin.cli.utilities.MainKt")
+                addAll(args)
+            },
+            outputMode = ProcessOutputMode.capture(),
+        )
+        if (result.exitCode.value != 0 || !Files.exists(outKlib)) {
+            logger.info(
+                "companion glue compile failed for {} (exit {}): {}",
+                objectName,
+                result.exitCode.value,
+                result.stderr.ifEmpty { result.stdout }.takeLast(4000),
+            )
+            return false
+        }
+        return true
+    }
+
+    /**
+     * The VM LIBRARY klib (kodee-native tools/build-vm-lib.sh): the VM + console code as
+     * a klib, built when any VM or console source is newer. Companion glue klibs compile
+     * against it; the project binary links it — the VM sources are never compiled per
+     * project, so a cold link's frontend cost is only the small slice.
+     */
+    private suspend fun ensureVmLib(
+        plan: KodeeNativeRunPlan,
+        artifacts: FlowArtifacts,
+        cliContext: ProjectCliContext,
+    ): Path {
+        val vmLib = plan.vmLibPath
+        val newestSource = (plan.vmSources(plan.targetName) + plan.consoleSources())
+            .maxOfOrNull { path -> path.toFile().lastModified() } ?: 0L
+        if (Files.exists(vmLib) && vmLib.toFile().lastModified() >= newestSource) return vmLib
+        logger.info("Building the kodee-native VM library for {} (VM or console sources changed)", plan.targetName)
+        val result = cliContext.processRunner.runProcess(
+            workingDir = artifacts.kodeeNativeRepo,
+            command = listOf(
+                "sh",
+                artifacts.kodeeNativeRepo.resolve("tools/build-vm-lib.sh").absolutePathString(),
+            ),
+            configureEnvironment = {
+                put("KONAN_HOME", plan.konanDist.absolutePathString())
+                put("KONAN_TARGET", plan.targetName)
+                put("JAVA_HOME", javaHomeOf(artifacts.javaExecutable))
+            },
+            outputMode = ProcessOutputMode.Inherit,
+        )
+        if (result.exitCode.value != 0 || !Files.exists(vmLib)) {
+            userReadableError("Could not build the kodee-native VM library (exit ${result.exitCode.value}) — see the output above.")
+        }
+        return vmLib
+    }
+
+    private fun javaHomeOf(javaExecutable: Path): String =
+        javaExecutable.toAbsolutePath().parent?.parent?.absolutePathString()
+            ?: System.getProperty("java.home")
+
+    /** The kodee compiler plugin jar from mavenLocal — klib2kir's classpath needs it. */
+    private fun mavenPluginJar(): Path = Path(System.getProperty("user.home"))
+        .resolve(".m2/repository/kodee/compiler-plugin/1.0.0-SNAPSHOT/compiler-plugin-1.0.0-SNAPSHOT.jar")
 
     /**
      * The ktor CIO klib tree the VM console (src-console) links against, fetched on first
@@ -539,23 +783,29 @@ internal object KodeeNativeHotRun {
 
     private suspend fun ensureBinary(
         plan: KodeeNativeRunPlan,
-        glue: KodeeGlueGenerator.Result,
+        slice: KodeeGlueGenerator.Result,
+        companionGlue: KodeeGlueCache.SessionGlue,
+        vmLib: Path,
         artifacts: FlowArtifacts,
         cliContext: ProjectCliContext,
         consoleKlibs: List<Path> = emptyList(),
     ) {
-        val vmSources = plan.vmSources(plan.targetName)
         val staticSources = plan.staticModules
             .flatMap { module -> module.sourceRoots }
             .flatMap { root -> root.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.toPath() } }
             .sortedBy { path -> path.name }
-        val consoleSources = plan.consoleSources()
         // ktor's klib tree overlaps the app's dependency closure (atomicfu, coroutines,
         // serialization — resolved at different versions): the app's klibs are what its
         // modules compiled against, so they win and the console tree contributes only
         // what the closure does not already provide (KLIB unique_name would reject both)
         val effectiveConsoleKlibs = consoleKlibs.filter { klib -> klibArtifactId(klib.name) !in plan.binaryKlibs.map { klibArtifactId(it.name) }.toSet() }
-        val fingerprint = plan.binaryFingerprint(glue.glue, vmSources, staticSources, consoleSources, effectiveConsoleKlibs)
+        val fingerprint = plan.binaryFingerprint(
+            slice.glue,
+            vmLib,
+            companionGlue.glueKlibs.map { glue -> glue.klib },
+            staticSources,
+            effectiveConsoleKlibs,
+        )
         if (plan.binaryIsCurrent(fingerprint)) {
             logger.info("VM binary is up to date (${plan.binaryPath.fileName})")
             return
@@ -569,10 +819,13 @@ internal object KodeeNativeHotRun {
         logger.info("Binary klibs: {}", binaryKlibsOf(plan, cliContext))
         val args = buildList {
             add("konanc")
-            vmSources.forEach { path -> add(path.absolutePathString()) }
+            // from SOURCE: the static modules' seams + the SLICE (which carries the
+            // binary entry). The VM arrives as the vm-lib klib, the library glue as
+            // companion glue klibs — the frontend stays small however big the libraries are.
             staticSources.forEach { path -> add(path.absolutePathString()) }
-            consoleSources.forEach { path -> add(path.absolutePathString()) }
             add(plan.glueFile.absolutePathString())
+            companionGlue.glueKlibs.forEach { glue -> add("-l"); add(glue.klib.absolutePathString()) }
+            add("-l"); add(vmLib.absolutePathString())
             plan.binaryKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
             effectiveConsoleKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
             plan.composePluginJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }

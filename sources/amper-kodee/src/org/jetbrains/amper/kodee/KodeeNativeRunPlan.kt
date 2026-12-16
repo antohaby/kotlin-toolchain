@@ -111,6 +111,14 @@ data class KodeeNativeRunPlan(
 
     val glueFile: Path get() = stateDir.resolve("glue/GeneratedGlue.kt")
 
+    /**
+     * The VM LIBRARY klib (kodee-native `tools/build-vm-lib.sh` output): the per-klib
+     * companion glue klibs compile against it (ExtTable, Kodee, Frame, GlueGate), and
+     * the project's binary links it instead of recompiling the VM sources — the cold
+     * link's frontend cost is only the small per-project slice.
+     */
+    val vmLibPath: Path get() = kodeeNativeRepo.resolve("build/vm-lib/kodee-vm-$targetName.klib")
+
     /** The VM binary — one per glue shape (rebuilt only when the glue or VM sources change). */
     val binaryPath: Path get() = stateDir.resolve("bin/kodee-native.kexe")
 
@@ -186,24 +194,26 @@ data class KodeeNativeRunPlan(
     // ---------------------------------------------------------------- the VM binary
 
     /**
-     * The VM binary's fingerprint: the glue text, the VM sources, the static module sources,
-     * the linked klibs and the compile plugins. A reused binary must have been built from the
-     * very same shape — glue content is what changes on ABI-breaking app edits, and the VM
-     * and static-module sources are COMPILED INTO the binary, so their content stamps matter:
-     * an edit that keeps the path set must still pay the link.
+     * The VM binary's fingerprint: the SLICE glue text, the vm-lib (the VM+console code
+     * now arrives as a klib — its stamp replaces the VM/console source stamps), the
+     * companion glue klibs, the static module sources, the linked klibs and the compile
+     * plugins. A reused binary must have been built from the very same shape — glue
+     * content is what changes on ABI-breaking app edits (and the slice is what changes
+     * when app edits start calling library symbols no companion glue serves), and a
+     * rebuilt vm-lib or a changed glue-klib set must still pay the link.
      */
     fun binaryFingerprint(
         glueText: String,
-        vmSources: List<Path>,
-        staticSources: List<Path>,
-        consoleSources: List<Path> = emptyList(),
+        vmLib: Path,
+        glueKlibs: List<Path> = emptyList(),
+        staticSources: List<Path> = emptyList(),
         consoleKlibs: List<Path> = emptyList(),
     ): String = buildString {
         append(glueText.length).append(':').append(glueText.hashCode()).append('\n')
         append(targetName).append('\n')
-        vmSources.forEach { append(sourceStamp(it)).append('\n') }
+        append(sourceStamp(vmLib)).append('\n')
+        glueKlibs.forEach { append(sourceStamp(it)).append('\n') }
         staticSources.forEach { append(sourceStamp(it)).append('\n') }
-        consoleSources.forEach { append(sourceStamp(it)).append('\n') }
         binaryKlibs.forEach { append(it.absolutePathString()).append('\n') }
         consoleKlibs.forEach { append(it.absolutePathString()).append('\n') }
         composePluginJar?.let { append(it.absolutePathString()).append('\n') }

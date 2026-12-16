@@ -48,6 +48,13 @@ object KodeeGlueGenerator {
         val recv: String?,
         val flags: Set<String>,
         val static: Boolean,
+        /** kind=class flavor marker (object=1|0 on the ext line): object-kind classes
+         *  (object declarations, companions, Unit) are VALUE expressions, every other
+         *  class-like declaration (plain classes, Metas, interfaces/protocols, C structs,
+         *  enum classes) is a TYPE. null = marker absent = OLD DUMP: keep the v0 behavior
+         *  (regGenObj for every kind=class line — a plain-class reference then fails the
+         *  glue build loudly instead of a companion being silently misclassified). */
+        val objectKind: Boolean? = null,
         /**
          * Default parameter expressions serialized in the ext line as indexed children
          * (`(default i <flat-expr>)` — emitted by the dumper when it can materialize the
@@ -82,6 +89,33 @@ object KodeeGlueGenerator {
         /** Every `ExtTable.regGenObj` owner (library OBJECT references) ditto — an object
          *  reference missing from the binary fails at runtime even less loudly than a fun. */
         val regGenObjKeys: List<String>,
+        /** Every `ExtTable.regGenClass` key (library CLASS references: plain classes, ObjC
+         *  Metas, interfaces/protocols, C structs, enum classes) ditto — the type-test
+         *  registry the VM's isExternalInstance consults for external instanceof/cast. */
+        val regGenClassKeys: List<String>,
+    )
+
+    /**
+     * Shape knobs of one glue generation — the cold-link wiring (companion glue):
+     *  - [objectName]: the registered-glue object's name. The legacy single-file glue
+     *    (build.sh, corpus, samples) and the per-project SLICE use "GeneratedGlue"; a
+     *    per-klib COMPANION glue klib gets a unique name (e.g. "GlueUIKit") so several
+     *    klibs' glue coexists in the one `kodee.native` package of a linked binary.
+     *  - [emitEntry]: emit the binary entry `fun main` — register the glue, then
+     *    `bootMain`. True for the legacy glue and the per-project slice; ALWAYS false
+     *    for a companion glue klib: the slice's entry is the only one the binary has,
+     *    and it inits every companion object before its own glue.
+     *  - [klibGlueObjects]: companion-glue object names the entry inits BEFORE this
+     *    glue (slice mode only).
+     *  - [excludeKeys]: keys already served by companion glue klibs — the slice skips
+     *    them (no double registration, no duplicate wrapper code); each shows up in
+     *    [Result.skipped] as "companion glue (per-klib)".
+     */
+    data class GlueOptions(
+        val objectName: String = "GeneratedGlue",
+        val emitEntry: Boolean = true,
+        val klibGlueObjects: List<String> = emptyList(),
+        val excludeKeys: Set<String> = emptySet(),
     )
 
     // ---------------------------------------------------------------- ext parsing
@@ -166,6 +200,7 @@ object KodeeGlueGenerator {
                 recv = grabAttr(body, "recv"),
                 flags = splitParams(grabAttr(body, "flags") ?: "").toSet(),
                 static = grabAttr(body, "static") == "true",
+                objectKind = grabAttr(body, "object")?.let { it == "1" },
                 defaults = parseExtDefaults(body),
             ))
             idx = end + 1
@@ -721,6 +756,7 @@ object KodeeGlueGenerator {
         val regs = ArrayList<String>()
         val regGenKeys = ArrayList<String>()
         val regGenObjKeys = ArrayList<String>()
+        val regGenClassKeys = ArrayList<String>()
         val imports = HashMap<String, String>() // simple name -> package (collision-checked)
         val skipped = ArrayList<Pair<String, String>>()
         var n = 0
@@ -728,6 +764,7 @@ object KodeeGlueGenerator {
         var driver = false
         var needsCompose = false
         val objects = HashSet<String>()
+        val classes = HashSet<String>()
 
         /** Register a generated wrapper under its key (and remember the key: the hot-push
          *  gate diffs these against the running binary's linked set). */
@@ -740,6 +777,16 @@ object KodeeGlueGenerator {
         fun regGenObj(owner: String) {
             regGenObjKeys.add(owner)
             regs.add("        ExtTable.regGenObj(\"$owner\") { $owner }")
+        }
+
+        /** Register a library CLASS reference (kind=class ext, object=0) under its fq: a
+         *  compiled type-test lambda the VM's isExternalInstance consults for external
+         *  instanceof/cast. NOT a KClass — on Kotlin/Native KClass.isInstance answers false
+         *  for ObjC classes (KClassUnsupportedImpl) and throws for ObjC protocols; the
+         *  compiled `is` rides konanc's own lowering (exact isKindOfClass/conformsToProtocol). */
+        fun regGenClass(key: String) {
+            regGenClassKeys.add(key)
+            regs.add("        ExtTable.regGenClass(\"$key\") { v -> v is $key }")
         }
 
         /** The ext key MUST agree with kodee-native ExtTable.key: owner::name(params) plus the
@@ -1165,20 +1212,49 @@ object KodeeGlueGenerator {
             regGen(k, fid)
         }
 
-        /** kind=class: a reference to a library OBJECT — register the real one. If the fq names a
-         * plain class (not an object), the glue build fails loudly on the reference — refine then. */
+        /** kind=class: a reference to a library CLASS-LIKE declaration. object=1 lines
+         *  (object declarations, companions, Unit) are VALUE expressions — register the
+         *  real instance (regGenObj; the getobject receiver that serves ObjC statics,
+         *  which ride Meta MEMBER wrappers — live-probe 2026-12-16). object=0 lines are
+         *  TYPES (plain classes, Metas, interfaces/protocols, C structs, enum classes) —
+         *  register a compiled type-test lambda (regGenClass; NOT a KClass —
+         *  KClass.isInstance answers false for ObjC classes and throws for protocols on
+         *  Kotlin/Native). An ABSENT marker is an OLD DUMP: regGenObj for every kind=class
+         *  line, the v0 behavior (a plain-class reference fails the glue build loudly,
+         *  never a silent misclassification). */
         fun emitObject(e: ExtDecl) {
             val fq = e.owner
-            if (!objects.add(fq)) return
-            regGenObj(fq)
+            if (e.objectKind == false) {
+                if (!classes.add(fq)) return
+                regGenClass(fq)
+            } else {
+                if (!objects.add(fq)) return
+                regGenObj(fq)
+            }
         }
 
-        fun generate(exts: List<ExtDecl>, userModules: Set<String>, userOwnedKeys: Set<String>) {
+        fun generate(
+            exts: List<ExtDecl>,
+            userModules: Set<String>,
+            userOwnedKeys: Set<String>,
+            excludeKeys: Set<String> = emptySet(),
+        ) {
             extById = exts.associateBy { it.id ?: "" }
             val seen = HashSet<String>()
             for (e in exts) {
                 val k = key(e)
                 if (!seen.add(k)) continue
+                if (e.kind == "class") {
+                    // class lines inventory under their plain fq (regGenObj/regGenClass
+                    // keys) while key(e) spells "fq::()" — exclude by the inventory form
+                    if (e.owner in excludeKeys) {
+                        skipped.add(e.owner to "companion glue (per-klib)")
+                        continue
+                    }
+                } else if (k in excludeKeys) {
+                    skipped.add(k to "companion glue (per-klib)")
+                    continue
+                }
                 val r = skipReason(e, userModules, userOwnedKeys)
                 if (r != null) {
                     skipped.add(k to r)
@@ -1193,7 +1269,7 @@ object KodeeGlueGenerator {
             }
         }
 
-        fun render(): String {
+        fun render(objectName: String, klibGlueObjects: List<String>, emitEntry: Boolean): String {
             if (needsCompose) {
                 // glue composes: the @Composable lambda trampolines need the annotation;
                 // InternalComposeApi (e.g. Composer.shouldExecute) is @RequiresOptIn(ERROR)
@@ -1233,16 +1309,32 @@ object KodeeGlueGenerator {
                             "    }\n",
                 )
             }
+            // The BINARY ENTRY: the generated glue registers BEFORE the VM boots (the
+            // ExtTable must serve external calls while modules load). Legacy builds
+            // (build.sh, corpus, samples) get the default: just GeneratedGlue. The
+            // toolchain's per-project SLICE lists its per-klib companion glue objects
+            // first (klibGlueObjects) so cached glue + the slice register in one entry.
+            // Per-klib companion glue klibs emit NO entry: the slice owns the only one.
+            val entryText = if (emitEntry) buildString {
+                append("/** The binary's entry: registers the generated glue BEFORE the VM boots (the\n")
+                append(" * ExtTable must serve external calls while modules load), then hands over. */\n")
+                append("fun main(args: Array<String>) {\n")
+                for (name in klibGlueObjects) append("    $name.init()\n")
+                append("    $objectName.init()\n")
+                append("    bootMain(args)\n")
+                append("}\n")
+            } else ""
             return "// GENERATED glue — DO NOT EDIT (kodee glue generator, kodee-native kgen port).\n" +
                     "// Glue for the REAL libraries compiled into this binary (kodee-native docs/ARCHITECTURE.md §5).\n" +
                     header + "package kodee.native\n\n" +
                     importsText + "\n" +
-                    "object GeneratedGlue {\n" +
+                    "object $objectName {\n" +
                     "    fun init() {\n" +
                     regsText + "\n" +
                     extra + "\n" +
                     "    }\n" +
                     "}\n\n" +
+                    entryText + "\n" +
                     wrappers.joinToString("\n") + "\n"
         }
     }
@@ -1252,18 +1344,24 @@ object KodeeGlueGenerator {
      * KIR app modules: their decls are resolved in the VM, so no glue is generated for them —
      * keyed by module name AND by the declaration keys their dumps declare (the package does
      * not have to match the module name).
+     *
+     * [options] shapes the output for the cold-link wiring: the per-klib companion glue klibs
+     * (a unique [GlueOptions.objectName], no entry) and the per-project slice (excludes
+     * companion-served keys, inits the companion objects in its entry). The default options
+     * are the legacy single-file glue: object GeneratedGlue + the binary entry.
      */
-    fun generate(inputs: List<Path>, userModules: Set<String>): Result {
+    fun generate(inputs: List<Path>, userModules: Set<String>, options: GlueOptions = GlueOptions()): Result {
         val gen = Gen()
         val userOwnedKeys = declaredKeysOf(inputs.filter { path -> path.nameWithoutExtension in userModules })
         val exts = inputs.flatMap { parseExts(it) }
-        gen.generate(exts, userModules, userOwnedKeys)
+        gen.generate(exts, userModules, userOwnedKeys, options.excludeKeys)
         return Result(
-            glue = gen.render(),
+            glue = gen.render(options.objectName, options.klibGlueObjects, options.emitEntry),
             wrapperCount = gen.n,
             skipped = gen.skipped.toList(),
             regGenKeys = gen.regGenKeys.toList(),
             regGenObjKeys = gen.regGenObjKeys.toList(),
+            regGenClassKeys = gen.regGenClassKeys.toList(),
         )
     }
 }

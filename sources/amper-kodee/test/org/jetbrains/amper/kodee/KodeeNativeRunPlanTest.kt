@@ -31,34 +31,35 @@ class KodeeNativeRunPlanTest {
     @Test
     fun `the binary fingerprint pins the target`() {
         val glue = "// glue"
-        val sources = [Path("src/kodee/vm/Values.kt")]
+        val vmLib = Path("build/vm-lib/kodee-vm.klib")
+        val staticSources = [Path("infra/src/Root.kt")]
         val iosDevice = plan(targetName = "ios_arm64")
         val iosSimulator = plan(targetName = "ios_simulator_arm64")
 
-        val deviceFingerprint = iosDevice.binaryFingerprint(glue, sources, emptyList())
-        val simulatorFingerprint = iosSimulator.binaryFingerprint(glue, sources, emptyList())
+        val deviceFingerprint = iosDevice.binaryFingerprint(glue, vmLib, staticSources = staticSources)
+        val simulatorFingerprint = iosSimulator.binaryFingerprint(glue, vmLib, staticSources = staticSources)
 
         assertNotEquals(deviceFingerprint, simulatorFingerprint)
-        assertEquals(deviceFingerprint, iosDevice.binaryFingerprint(glue, sources, emptyList()))
+        assertEquals(deviceFingerprint, iosDevice.binaryFingerprint(glue, vmLib, staticSources = staticSources))
     }
 
     @Test
-    fun `the binary fingerprint pins the console sources and their klibs`() {
+    fun `the binary fingerprint pins the companion glue klibs and the console klibs`() {
         val glue = "// glue"
-        val sources = [Path("src/kodee/vm/Values.kt")]
+        val vmLib = Path("build/vm-lib/kodee-vm.klib")
         val plan = plan(targetName = "ios_simulator_arm64")
 
-        val plain = plan.binaryFingerprint(glue, sources, emptyList())
-        val withConsole = plan.binaryFingerprint(
-            glue, sources, emptyList(),
-            consoleSources = [Path("src-console/kodee/server/Console.kt")],
+        val plain = plan.binaryFingerprint(glue, vmLib)
+        val withCompanionAndConsole = plan.binaryFingerprint(
+            glue, vmLib,
+            glueKlibs = [Path("kodee-glue-cache/ios_simulator_arm64/kotlinx-coroutines-core/GlueKotlinxCoroutinesCore.klib")],
             consoleKlibs = [Path("build/klibs/ktor-server-cio.klib")],
         )
 
-        assertNotEquals(plain, withConsole)
-        assertEquals(withConsole, plan.binaryFingerprint(
-            glue, sources, emptyList(),
-            consoleSources = [Path("src-console/kodee/server/Console.kt")],
+        assertNotEquals(plain, withCompanionAndConsole)
+        assertEquals(withCompanionAndConsole, plan.binaryFingerprint(
+            glue, vmLib,
+            glueKlibs = [Path("kodee-glue-cache/ios_simulator_arm64/kotlinx-coroutines-core/GlueKotlinxCoroutinesCore.klib")],
             consoleKlibs = [Path("build/klibs/ktor-server-cio.klib")],
         ))
     }
