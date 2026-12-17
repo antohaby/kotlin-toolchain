@@ -19,6 +19,7 @@ import org.jetbrains.amper.jvm.getDefaultJdkInCommand
 import org.jetbrains.amper.kodee.HotDaemonClient
 import org.jetbrains.amper.kodee.HotDaemonManager
 import org.jetbrains.amper.kodee.HotReloadEventWatcher
+import org.jetbrains.amper.kodee.HotWaveState
 import org.jetbrains.amper.kodee.KodeeHotRunPlan
 import org.jetbrains.amper.kodee.KodeeModulePlan
 import org.jetbrains.amper.kodee.KodeePluginOption
@@ -261,9 +262,16 @@ internal object KodeeHotRun {
     }
 
     /**
-     * Ensures the multi-unit hot compiler daemon is alive, has finished a green cold
+     * Ensures the multi-unit hot compiler daemon is alive, has finished a COMPLETE green
      * wave, and pushes to the application URL from the plan. Returns unit name ->
      * control port (every unit is served by the one daemon).
+     *
+     * The wave must be complete before the application starts: the app boots from the
+     * KIR artifacts on disk, and those can be PARTIAL fragments — the task graph's
+     * incremental plain compiles dump only the recompiled files into the artifact,
+     * replacing a complete dump with a fragment missing declarations (the app then dies
+     * on unresolved same-module externals). A wave in which EVERY unit compiled green
+     * re-dumps each artifact in full, so only such a wave is safe to boot from.
      */
     internal suspend fun prepareHotSession(plan: KodeeHotRunPlan): Map<String, Int> {
         val daemon = HotDaemonManager.ensureDaemon(plan)
@@ -273,24 +281,31 @@ internal object KodeeHotRun {
                 "Reusing the multi-unit hot compiler daemon (${plan.modules.size} unit(s): " +
                         "${plan.modules.joinToString { it.moduleName }}; session stays warm)",
             )
-            // The task graph may have rewritten the KIR artifacts with cold compiles in
-            // the meantime; one warm wave puts the daemon's own artifacts back, so the
-            // app and all future pushes come from one compiler state.
+            // The task graph may have rewritten the KIR artifacts with plain compiles in
+            // the meantime — and its INCREMENTAL compiles dump only the recompiled files,
+            // leaving a partial artifact behind. One forced wave re-dumps every unit in
+            // full, so the app boots from complete artifacts and all future pushes come
+            // from one compiler state.
             val result = HotDaemonClient.compile(port)
                 ?: userReadableError(
                     "Hot compiler daemon stopped responding; see ${plan.multiDaemonLogFile.absolutePathString()}",
                 )
-            if (""""state":"GREEN"""" !in result) {
+            if (HotDaemonManager.waveState(result) != HotWaveState.GREEN) {
                 userReadableError("The hot compiler reported compile errors:\n" + daemonDiagnostics(plan))
             }
         } else {
             logger.info("Started the multi-unit hot compiler daemon (${plan.modules.size} compilation unit(s))")
+            // The cold wave compiles the units one by one (topological order, the app
+            // module last), and /hot/status serves each unit's result as it lands — so
+            // waiting for the FIRST green unit would boot the app while its own module
+            // is still compiling, from the stale partial artifact on disk. The wave
+            // verdict only turns non-RUNNING once every unit has a result.
             val cold = HotDaemonManager.awaitFirstWave(port, timeout = 3.minutes)
                 ?: userReadableError(
                     "Hot compiler daemon did not finish its cold wave; " +
                             "see ${plan.multiDaemonLogFile.absolutePathString()}",
                 )
-            if (""""state":"GREEN"""" !in cold) {
+            if (HotDaemonManager.waveState(cold) != HotWaveState.GREEN) {
                 userReadableError("The project does not compile:\n" + daemonDiagnostics(plan))
             }
         }

@@ -32,6 +32,16 @@ import kotlin.time.Duration.Companion.seconds
  *
  * The application process, by contrast, is a normal child of the CLI and dies with it.
  */
+/** What a multi-unit daemon status document says about the wave it reports. */
+enum class HotWaveState {
+    /** The wave is still running: some unit has no compile result yet (reported as "COLD"). */
+    RUNNING,
+    /** The wave finished and every unit's latest compile is green. */
+    GREEN,
+    /** The wave finished with at least one red unit. */
+    RED,
+}
+
 object HotDaemonManager {
 
     data class DaemonHandle(
@@ -59,15 +69,45 @@ object HotDaemonManager {
     }
 
     /**
-     * Waits until the daemon reports a finished cold wave (any unit state).
+     * The wave verdict of a multi-unit daemon status document: the wave is finished only
+     * when EVERY compilation unit carries a compile result (a unit still waiting for its
+     * compile in the running wave reports "COLD"), and green only when every unit is green.
+     *
+     * The daemon serves this document live while a wave is running: units compile in
+     * topological order (the application module is usually the last), so a green unit in
+     * the document does NOT mean the wave is over. Callers that gate an application boot
+     * on a wave must wait for [HotWaveState.GREEN]: the app starts from the KIR artifacts
+     * on disk, and those can be PARTIAL fragments left by incremental compiles (the task
+     * graph's plain compiles dump only the recompiled files) — only a complete green wave
+     * re-dumps every unit in full.
+     *
+     * An unreadable or unit-less document is [HotWaveState.RUNNING]: a daemon that cannot
+     * be understood is one to keep waiting for, never one to boot an application from.
+     */
+    fun waveState(statusDocument: String): HotWaveState {
+        val units = try {
+            val document = Json.parse(statusDocument) as? Map<*, *>
+            document?.get("units") as? List<*>
+        } catch (_: Throwable) {
+            null
+        } ?: return HotWaveState.RUNNING
+        if (units.isEmpty()) return HotWaveState.RUNNING
+        val states = units.mapNotNull { unit -> (unit as? Map<*, *>)?.get("state") as? String }
+        if (states.size != units.size) return HotWaveState.RUNNING
+        if ("COLD" in states) return HotWaveState.RUNNING
+        return if (states.all { it == "GREEN" }) HotWaveState.GREEN else HotWaveState.RED
+    }
+
+    /**
+     * Waits until the daemon reports a FINISHED wave ([HotWaveState.GREEN] or
+     * [HotWaveState.RED] — every unit has a compile result).
      * Returns the status document of that wave or null on timeout.
      */
     fun awaitFirstWave(controlPort: Int, timeout: Duration): String? {
         val deadline = System.nanoTime() + timeout.inWholeNanoseconds
         while (System.nanoTime() < deadline) {
             val status = HotDaemonClient.status(controlPort)
-            if (status != null && """"state":"GREEN"""" in status) return status
-            if (status != null && """"state":"RED"""" in status) return status
+            if (status != null && waveState(status) != HotWaveState.RUNNING) return status
             Thread.sleep(200)
         }
         return null
