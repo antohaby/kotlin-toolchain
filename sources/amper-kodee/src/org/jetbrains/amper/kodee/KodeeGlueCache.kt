@@ -14,8 +14,8 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
- * The cold-link wiring's compiled-glue-klib cache (design agreed 2026-12-16, BACKLOG
- * "companion-glue cold-link wiring"): per-klib COMPANION GLUE, project-independent,
+ * The compiled-glue-klib cache (kodee-native/docs/ARCHITECTURE.md §5.2):
+ * per-klib COMPANION GLUE, project-independent,
  * generated once per klib content hash + target + generator version and reused by
  * every later link — so a project's cold link never recompiles unchanged glue, and
  * hot app edits that start calling a NEW library symbol find it already registered
@@ -87,7 +87,7 @@ object KodeeGlueCache {
      * are full of `@Composable` declarations, and the ext descriptor line carries no
      * composable-ness yet — a naive wrapper calls a @Composable function outside
      * composition and fails the glue compile. The @Composable annotation slice
-     * (BACKLOG decision 4) lifts this; until then the slice serves them exactly as
+     * (the enriched ext line, ARCHITECTURE.md §13) lifts this; until then the slice serves them exactly as
      * the pre-wiring flow did. Listed explicitly (not detected) so a wrong guess is
      * impossible: an unlisted compose klib just pays one failed build, then falls back.
      */
@@ -108,7 +108,7 @@ object KodeeGlueCache {
      * classpath, and only that klib's own -l set is guaranteed to carry it. The androidx
      * "likely to change" markers (collection/components-resources/graphics-shapes/
      * ui-backhandler) still need their exact FQs extracted — those klibs fall back
-     * until then (BACKLOG S3). CHANGES TO THIS TABLE DO NOT INVALIDATE CACHED VERDICTS:
+     * until then (ARCHITECTURE.md §13, companion-glue residue). CHANGES TO THIS TABLE DO NOT INVALIDATE CACHED VERDICTS:
      * bump [GENERATOR_VERSION] (or delete the failed entries) so a klib retries.
      */
     private val ARTIFACT_OPT_INS = mapOf(

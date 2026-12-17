@@ -17,7 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * The cold-link glue cache (BACKLOG "companion-glue cold-link wiring"): per-klib
+ * The cold-link glue cache (kodee-native/docs/ARCHITECTURE.md §5.2): per-klib
  * companion glue klibs, generated once per klib content hash + target + generator
  * version, reused across projects and runs. The build steps (klib2kir's surface
  * dump, konanc's glue-klib compile) are INJECTED — these tests drive the cache's
