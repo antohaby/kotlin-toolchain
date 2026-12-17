@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import kotlin.io.path.Path
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -71,7 +72,43 @@ class KodeeNativeRunPlanTest {
         assertTrue("runtime-linuxx64-1.13.0.klib".contains(klibArtifactTargetName("linux_x64")))
     }
 
-    private fun plan(targetName: String): KodeeNativeRunPlan = KodeeNativeRunPlan(
+    @Test
+    fun `the kodee plugin link args always carry the required output-dir option`() {
+        // the plugin's option parser REQUIRES output-dir even when the frontend no-ops
+        // under KODEE_GLUE_GEN — the value is a formality, but a missing one kills the link
+        val withPlugin = plan(targetName = "ios_simulator_arm64", kodeePluginJar = Path("kodee/compiler-plugin.jar"))
+        val args = withPlugin.kodeeGlueLinkArgs()
+        assertEquals(3, args.size)
+        assertTrue(args[0].startsWith("-Xplugin="))
+        assertTrue(args[0].endsWith("compiler-plugin.jar"))
+        assertEquals("-P", args[1])
+        assertTrue(args[2].startsWith("plugin:kodee:output-dir="))
+        assertTrue(args[2].endsWith("kodee-native-test"))
+        // no plugin jar -> no args at all
+        assertTrue(plan(targetName = "ios_simulator_arm64").kodeeGlueLinkArgs().isEmpty())
+    }
+
+    @Test
+    fun `glue target entries match by file name, target-qualified artifact id, or bare artifact id`() {
+        val file = "ui-graphics-iossimulatorarm64-1.13.0.klib"
+        // the exact file name
+        assertTrue(klibMatchesGlueTarget(file, file, "ios_simulator_arm64"))
+        // the version-less artifact id (target segment kept)
+        assertTrue(klibMatchesGlueTarget(file, "ui-graphics-iossimulatorarm64", "ios_simulator_arm64"))
+        // the bare artifact id (target segment dropped) — the experiment spelling
+        assertTrue(klibMatchesGlueTarget(file, "ui-graphics", "ios_simulator_arm64"))
+        // a different artifact never matches, by bare or qualified id
+        assertFalse(klibMatchesGlueTarget(file, "foundation-layout", "ios_simulator_arm64"))
+        assertFalse(klibMatchesGlueTarget(file, "foundation-layout-iossimulatorarm64", "ios_simulator_arm64"))
+        // cinterop klibs keep their suffix in the artifact id
+        assertTrue(klibMatchesGlueTarget("CoreFoundation-cinterop-CFNumber-iossimulatorarm64-1.13.0.klib",
+            "CoreFoundation-cinterop-CFNumber", "ios_simulator_arm64"))
+    }
+
+    private fun plan(
+        targetName: String,
+        kodeePluginJar: Path? = null,
+    ): KodeeNativeRunPlan = KodeeNativeRunPlan(
         appModuleName = "app",
         modules = [],
         staticModules = [],
@@ -79,6 +116,7 @@ class KodeeNativeRunPlanTest {
         composeRuntimeKlib = null,
         composePluginJar = null,
         composeStubJar = null,
+        kodeePluginJar = kodeePluginJar,
         kodeeNativeRepo = Path("."),
         konanDist = Path("."),
         targetName = targetName,

@@ -179,7 +179,7 @@ class KodeeGlueGeneratorTest {
         // The dumper serializes a declaration's default expressions as indexed
         // (default i <flat-expr>) children of its ext line — the ONLY channel for them
         // (no $default synthetics cross-module; call sites dump elided args as (nop) —
-        // see kodee-native/docs/BACKLOG.md). The generator must render those expressions
+        // see kodee-native/docs/ARCHITECTURE.md §13). The generator must render those expressions
         // into the wrapper's KMissing substitution, retiring the hand-curated
         // builtinDefaults table for everything the dumper can serialize: constants and
         // object references here (receiver-relative defaults stay hand-table by design).
@@ -317,5 +317,33 @@ class KodeeGlueGeneratorTest {
         assertTrue("GeneratedGlue.init()" in entry)
         assertTrue("bootMain(args)" in entry)
         assertTrue(entry.indexOf("GlueUIKit.init()") < entry.indexOf("GeneratedGlue.init()"))
+    }
+
+    @Test
+    fun `compilerGlueFirst registers CompilerGlue before companion glue and the slice`() {
+        // Slice-wins priority (kodee-native/docs/ARCHITECTURE.md §5):
+        // the entry calls kodee.native.CompilerGlue.registerAll() FIRST, so the compiler
+        // glue registers lowest and companion glue + the slice overwrite duplicates.
+        // The glue text lives in package kodee.native, so the call is unqualified —
+        // same as the companion init lines around it.
+        val without = KodeeGlueGenerator.generate(
+            listOf(resource("glue/class-refs.surface.kir")),
+            userModules = emptySet(),
+            options = KodeeGlueGenerator.GlueOptions(klibGlueObjects = listOf("GlueUIKit")),
+        )
+        assertTrue("CompilerGlue.registerAll()" !in without.glue)
+
+        val with = KodeeGlueGenerator.generate(
+            listOf(resource("glue/class-refs.surface.kir")),
+            userModules = emptySet(),
+            options = KodeeGlueGenerator.GlueOptions(
+                klibGlueObjects = listOf("GlueUIKit"),
+                compilerGlueFirst = true,
+            ),
+        )
+        val entry = with.glue.substringAfter("fun main(args: Array<String>) {")
+        assertTrue("CompilerGlue.registerAll()" in entry)
+        assertTrue(entry.indexOf("CompilerGlue.registerAll()") < entry.indexOf("GlueUIKit.init()"))
+        assertTrue(entry.indexOf("CompilerGlue.registerAll()") < entry.indexOf("GeneratedGlue.init()"))
     }
 }

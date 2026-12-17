@@ -22,7 +22,10 @@ import org.jetbrains.amper.kodee.KodeeNativeDaemonManager
 import org.jetbrains.amper.kodee.KodeeNativeModulePlan
 import org.jetbrains.amper.kodee.KodeeNativeRunPlan
 import org.jetbrains.amper.kodee.KodeeNativeStaticModulePlan
+import org.jetbrains.amper.kodee.kodeeGlueLinkArgs
+import org.jetbrains.amper.kodee.klibArtifactId
 import org.jetbrains.amper.kodee.klibArtifactTargetName
+import org.jetbrains.amper.kodee.klibMatchesGlueTarget
 import org.jetbrains.amper.processes.ProcessInput
 import org.jetbrains.amper.processes.output.ProcessOutputMode
 import org.jetbrains.amper.tasks.AllRunSettings
@@ -121,8 +124,9 @@ internal object KodeeNativeHotRun {
         val consoleKlibs = ensureKtorKlibs(cliContext, artifacts.kodeeNativeRepo, plan.targetName)
         val vmLib = ensureVmLib(plan, artifacts, cliContext)
         val companionGlue = ensureCompanionGlue(plan, artifacts, cliContext)
-        val glue = generateGlueSlice(plan, companionGlue)
-        ensureBinary(plan, glue, companionGlue, vmLib, artifacts, cliContext, consoleKlibs)
+        val glueTargets = compilerGlueTargets(plan, companionGlue)
+        val glue = generateGlueSlice(plan, companionGlue, compilerGlueFirst = glueTargets.isNotEmpty())
+        ensureBinary(plan, glue, companionGlue, vmLib, artifacts, cliContext, consoleKlibs, glueTargets)
 
         // the slice text of the last successful build — a relink that changes nothing
         // cannot serve the refused externals, so it must not relaunch the app
@@ -137,17 +141,18 @@ internal object KodeeNativeHotRun {
                 // regenerates from the daemon's CURRENT dumps, which reference the new
                 // externals — the fingerprint changes and ensureBinary relinks
                 val companionGlueNow = ensureCompanionGlue(plan, artifacts, cliContext)
-                val glueNow = generateGlueSlice(plan, companionGlueNow)
+                val glueTargetsNow = compilerGlueTargets(plan, companionGlueNow)
+                val glueNow = generateGlueSlice(plan, companionGlueNow, compilerGlueFirst = glueTargetsNow.isNotEmpty())
                 if (glueNow.glue == lastSliceGlue) {
                     logger.error(
                         "The regenerated glue slice did not change — these externals cannot be served by a " +
-                                "relink (a glue-shape failure, kodee-native/docs/BACKLOG.md S1-S12). The app keeps " +
+                                "relink (a glue-shape failure, kodee-native/docs/ARCHITECTURE.md §5.3). The app keeps " +
                                 "the previous code.",
                     )
                     false
                 } else {
                     lastSliceGlue = glueNow.glue
-                    ensureBinary(plan, glueNow, companionGlueNow, vmLib, artifacts, cliContext, consoleKlibs)
+                    ensureBinary(plan, glueNow, companionGlueNow, vmLib, artifacts, cliContext, consoleKlibs, glueTargetsNow)
                     true
                 }
             } catch (t: Throwable) {
@@ -435,6 +440,7 @@ internal object KodeeNativeHotRun {
             modules = modulePlans,
             staticModules = staticPlans,
             binaryKlibs = binaryKlibs,
+            kodeePluginJar = kodeePluginJar,
             composeRuntimeKlib = composeRuntimeKlib,
             composePluginJar = if (anyComposes) composePluginJar else null,
             composeStubJar = if (anyComposes) progressStubJar else null,
@@ -544,15 +550,12 @@ internal object KodeeNativeHotRun {
     private fun binaryKlibsOf(plan: KodeeNativeRunPlan, cliContext: ProjectCliContext): List<String> =
         plan.binaryKlibs.map { it.name }
 
-    /** `<artifact>-<target>-<version>[-cinterop-<name>].klib` -> the version-less artifact id. */
-    private fun klibArtifactId(fileName: String): String =
-        Regex("""^(.*)-\d+\.\d+\.\d+(-cinterop-.*)?\.klib$""").find(fileName)?.groupValues?.get(1) ?: fileName
-
     /**
      * The per-project SLICE: glue for what the hot modules' KIR dumps reference that the
      * companion glue klibs do NOT serve — static-module seams (`infra::runApp`), user
      * modules' own declarations (skipped: resolved in-VM), compose surfaces (the ext
-     * line carries no composable-ness yet, BACKLOG decision 4) — with every
+     * line carries no composable-ness; the in-compiler rail serves them,
+     * ARCHITECTURE.md §5.1) — with every
      * companion-served key subtracted so nothing registers twice. Its `fun main` is the
      * binary's entry: it inits every companion glue object, then the slice's own
      * GeneratedGlue, then hands over to the VM's bootMain.
@@ -560,6 +563,7 @@ internal object KodeeNativeHotRun {
     private fun generateGlueSlice(
         plan: KodeeNativeRunPlan,
         companionGlue: KodeeGlueCache.SessionGlue,
+        compilerGlueFirst: Boolean,
     ): KodeeGlueGenerator.Result {
         val userModules = plan.modules.map { module -> module.moduleName }.toSet()
         val result = KodeeGlueGenerator.generate(
@@ -568,6 +572,7 @@ internal object KodeeNativeHotRun {
             KodeeGlueGenerator.GlueOptions(
                 klibGlueObjects = companionGlue.entryObjects,
                 excludeKeys = companionGlue.excludeKeys,
+                compilerGlueFirst = compilerGlueFirst,
             ),
         )
         plan.glueFile.createParentDirectories()
@@ -824,6 +829,37 @@ internal object KodeeNativeHotRun {
         return listFile.toFile().readLines().filter { it.isNotBlank() }.map { Path(it.trim()) }
     }
 
+    /**
+     * The klibs the IN-COMPILER glue covers at this link (kodee-native/docs/ARCHITECTURE.md §5):
+     * the companion-glue FALLBACKS — exactly the slice-served set (compose surfaces,
+     * failed builds) — resolved back to their klib paths. The compiler glue then serves
+     * every NEW reference to their full public surface, and the needs-relink relink
+     * disappears for them. `KODEE_GLUE_TARGETS` overrides the set for experiments and
+     * link-time measuring: ':'-separated entries, each an absolute klib PATH (spelled as
+     * the link's -l sees it) or an artifact id (`ui-graphics`, with or without the target
+     * segment — see [klibMatchesGlueTarget]). `KODEE_COMPILER_GLUE=0` disables the rail
+     * entirely.
+     */
+    internal fun compilerGlueTargets(
+        plan: KodeeNativeRunPlan,
+        companionGlue: KodeeGlueCache.SessionGlue,
+    ): List<Path> {
+        System.getenv("KODEE_GLUE_TARGETS")
+            ?.takeIf { override -> override.isNotEmpty() }
+            ?.let { override ->
+                val entries = override.split(':').filter { s -> s.isNotEmpty() }
+                return entries.flatMap { entry ->
+                    plan.binaryKlibs.filter { klib ->
+                        klib.absolutePathString() == entry ||
+                                klibMatchesGlueTarget(klib.name, entry, plan.targetName)
+                    }
+                }.distinct()
+            }
+        if (System.getenv("KODEE_COMPILER_GLUE") == "0") return []
+        val fallbackIds = companionGlue.fallbacks.map { pair -> pair.first }.toSet()
+        return plan.binaryKlibs.filter { klib -> klibArtifactId(klib.name) in fallbackIds }
+    }
+
     private suspend fun ensureBinary(
         plan: KodeeNativeRunPlan,
         slice: KodeeGlueGenerator.Result,
@@ -832,6 +868,7 @@ internal object KodeeNativeHotRun {
         artifacts: FlowArtifacts,
         cliContext: ProjectCliContext,
         consoleKlibs: List<Path> = emptyList(),
+        glueTargets: List<Path> = emptyList(),
     ) {
         val staticSources = plan.staticModules
             .flatMap { module -> module.sourceRoots }
@@ -848,6 +885,7 @@ internal object KodeeNativeHotRun {
             companionGlue.glueKlibs.map { glue -> glue.klib },
             staticSources,
             effectiveConsoleKlibs,
+            glueTargets,
         )
         if (plan.binaryIsCurrent(fingerprint)) {
             logger.info("VM binary is up to date (${plan.binaryPath.fileName})")
@@ -873,6 +911,10 @@ internal object KodeeNativeHotRun {
             effectiveConsoleKlibs.forEach { klib -> add("-l"); add(klib.absolutePathString()) }
             plan.composePluginJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
             plan.composeStubJar?.let { jar -> add("-Xplugin=${jar.absolutePathString()}") }
+            // the in-compiler glue: the kodee plugin runs at the second stage (its
+            // FRONTEND invocation no-ops under KODEE_GLUE_GEN), the env names the
+            // glue-target klibs and the CompilerGlue-carrying vm-lib
+            if (glueTargets.isNotEmpty()) addAll(plan.kodeeGlueLinkArgs())
             plan.composeRuntimeKlib?.let { klib -> add("-friend-modules=${klib.absolutePathString()}") }
             add("-target"); add(plan.targetName)
             add("-e"); add(VM_ENTRY)
@@ -893,6 +935,13 @@ internal object KodeeNativeHotRun {
                 add(plan.konanDist.resolve("konan/lib/kotlin-native-compiler-embeddable.jar").absolutePathString())
                 add("org.jetbrains.kotlin.cli.utilities.MainKt")
                 addAll(args)
+            },
+            configureEnvironment = {
+                if (glueTargets.isNotEmpty()) {
+                    put("KODEE_GLUE_GEN", "1")
+                    put("KODEE_GLUE_TARGETS", glueTargets.joinToString(":") { klib -> klib.absolutePathString() })
+                    put("KODEE_GLUE_STUBS", vmLib.absolutePathString())
+                }
             },
             outputMode = ProcessOutputMode.Inherit,
         )

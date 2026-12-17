@@ -27,6 +27,45 @@ fun gradleTargetName(konanTargetName: String): String =
 fun klibArtifactTargetName(konanTargetName: String): String = gradleTargetName(konanTargetName).lowercase()
 
 /**
+ * The version-less artifact id of a klib FILE name: the target segment is KEPT (the
+ * fallback/companion glue keys are per-target), so `ui-graphics-iossimulatorarm64-1.13.0.klib`
+ * -> `ui-graphics-iossimulatorarm64`, and `CoreFoundation-cinterop-CFNumber-…klib` keeps its
+ * cinterop suffix.
+ */
+fun klibArtifactId(fileName: String): String =
+    Regex("""^(.*)-\d+\.\d+\.\d+(-cinterop-.*)?\.klib$""").find(fileName)?.groupValues?.get(1) ?: fileName
+
+/**
+ * Does klib file [fileName] match ONE [entry] of the ':'-separated `KODEE_GLUE_TARGETS`
+ * override for [konanTargetName]? Entries may be spelled three ways, most to least
+ * specific: the full file name, the version-less artifact id with its target segment
+ * (`ui-graphics-iossimulatorarm64`), or the bare artifact id with the target segment
+ * dropped (`ui-graphics`) — the convenience spelling for link-time experiments.
+ */
+fun klibMatchesGlueTarget(fileName: String, entry: String, konanTargetName: String): Boolean {
+    if (fileName == entry) return true
+    val id = klibArtifactId(fileName)
+    if (id == entry) return true
+    return id.removeSuffix("-${klibArtifactTargetName(konanTargetName)}") == entry
+}
+
+/**
+ * The kodee plugin args for the VM-binary LINK when the in-compiler glue engages: the
+ * plugin's option parser REQUIRES `output-dir` even though the frontend no-ops under
+ * `KODEE_GLUE_GEN` (the dump never runs there; the link-time hook is the only consumer),
+ * so the value is a formality — the modules' KIR dump dir when known, else the state dir.
+ */
+fun KodeeNativeRunPlan.kodeeGlueLinkArgs(): List<String> = kodeePluginJar?.let { jar ->
+    [
+        "-Xplugin=${jar.absolutePathString()}",
+        // `-P` and the option value are SEPARATE arguments (CommonCompilerArguments:
+        // -P plugin:<id>:<optionName>=<value>); gluing them into one argv is rejected
+        "-P",
+        "plugin:kodee:output-dir=${(kirArtifacts.firstOrNull()?.parent ?: stateDir).absolutePathString()}",
+    ]
+} ?: []
+
+/**
  * Everything needed to run ONE MODULE SET in kodee-native hot mode (a leaf native target),
  * computed by the CLI from the project model. Like [KodeeHotRunPlan], this stays model-free:
  * paths and arguments only, so the daemon management remains reusable.
@@ -87,6 +126,9 @@ data class KodeeNativeRunPlan(
     val composePluginJar: Path?,
     /** The compose plugin's ProgressManager stub jar — rides the plugin classpath whenever [composePluginJar] does. */
     val composeStubJar: Path?,
+    /** The kodee compiler plugin jar — the link passes it (with the KODEE_GLUE_* env) when
+     *  the in-compiler glue runs; the plugin no-ops its frontend invocation then. */
+    val kodeePluginJar: Path?,
     /** The kodee-native repository: VM sources, the hotproject daemon, publish scripts. */
     val kodeeNativeRepo: Path,
     /** The Kotlin/Native distribution every compilation of this flow uses (KOTLIN_NATIVE_DIST). */
@@ -208,6 +250,7 @@ data class KodeeNativeRunPlan(
         glueKlibs: List<Path> = emptyList(),
         staticSources: List<Path> = emptyList(),
         consoleKlibs: List<Path> = emptyList(),
+        compilerGlueTargets: List<Path> = emptyList(),
     ): String = buildString {
         append(glueText.length).append(':').append(glueText.hashCode()).append('\n')
         append(targetName).append('\n')
@@ -219,6 +262,13 @@ data class KodeeNativeRunPlan(
         composePluginJar?.let { append(it.absolutePathString()).append('\n') }
         composeStubJar?.let { append(it.absolutePathString()).append('\n') }
         composeRuntimeKlib?.let { append(it.absolutePathString()).append('\n') }
+        // the in-compiler glue inputs: the plugin jar (its classes generate the glue),
+        // the glue-target klib list (a changed target set changes the generated glue —
+        // the binaryKlibs lines above do not say WHICH of them the compiler glue covered),
+        // and the compiler's own embeddable jar (it carries the K/N glue hook).
+        kodeePluginJar?.let { append(sourceStamp(it)).append('\n') }
+        compilerGlueTargets.forEach { append(sourceStamp(it)).append('\n') }
+        append(sourceStamp(konanDist.resolve("konan/lib/kotlin-native-compiler-embeddable.jar"))).append('\n')
     }
 
     private fun sourceStamp(path: Path): String {

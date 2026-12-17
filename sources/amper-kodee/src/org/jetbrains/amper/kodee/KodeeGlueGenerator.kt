@@ -58,7 +58,7 @@ object KodeeGlueGenerator {
         /**
          * Default parameter expressions serialized in the ext line as indexed children
          * (`(default i <flat-expr>)` — emitted by the dumper when it can materialize the
-         * declaration's default bodies; see kodee-native/docs/BACKLOG.md). The generator
+         * declaration's default bodies; see kodee-native/docs/ARCHITECTURE.md §13). The generator
          * does not consume them yet (payloads still lazy-stub on the plugin path) — the
          * field keeps the parser forward-compatible with the enriched ext descriptor.
          */
@@ -110,12 +110,18 @@ object KodeeGlueGenerator {
      *  - [excludeKeys]: keys already served by companion glue klibs — the slice skips
      *    them (no double registration, no duplicate wrapper code); each shows up in
      *    [Result.skipped] as "companion glue (per-klib)".
+     *  - [compilerGlueFirst]: the entry calls `CompilerGlue.registerAll()` FIRST, before
+     *    [klibGlueObjects] and this glue — SLICE-WINS priority for the in-compiler glue
+     *    rail (kodee-native/docs/ARCHITECTURE.md §5): the compiler glue registers lowest, and the
+     *    companion glue and the slice register after and overwrite duplicates. False for
+     *    every binary built without the compiler-glue hook (the call would not resolve).
      */
     data class GlueOptions(
         val objectName: String = "GeneratedGlue",
         val emitEntry: Boolean = true,
         val klibGlueObjects: List<String> = emptyList(),
         val excludeKeys: Set<String> = emptySet(),
+        val compilerGlueFirst: Boolean = false,
     )
 
     // ---------------------------------------------------------------- ext parsing
@@ -169,7 +175,7 @@ object KodeeGlueGenerator {
     /**
      * Parse the ext forms of a dump. Ext lines can be MULTI-LINE: the dumper serializes a
      * declaration's default parameter expressions as indexed `(default i <flat-expr>)`
-     * children (see kodee-native/docs/BACKLOG.md), which puts the form's closing paren on
+     * children (see kodee-native/docs/ARCHITECTURE.md §13), which puts the form's closing paren on
      * its own line — so the scan is paren-balanced and quote-aware, not a per-line regex.
      */
     private fun parseExts(path: Path): List<ExtDecl> {
@@ -1269,7 +1275,7 @@ object KodeeGlueGenerator {
             }
         }
 
-        fun render(objectName: String, klibGlueObjects: List<String>, emitEntry: Boolean): String {
+        fun render(objectName: String, klibGlueObjects: List<String>, emitEntry: Boolean, compilerGlueFirst: Boolean): String {
             if (needsCompose) {
                 // glue composes: the @Composable lambda trampolines need the annotation;
                 // InternalComposeApi (e.g. Composer.shouldExecute) is @RequiresOptIn(ERROR)
@@ -1319,6 +1325,7 @@ object KodeeGlueGenerator {
                 append("/** The binary's entry: registers the generated glue BEFORE the VM boots (the\n")
                 append(" * ExtTable must serve external calls while modules load), then hands over. */\n")
                 append("fun main(args: Array<String>) {\n")
+                if (compilerGlueFirst) append("    CompilerGlue.registerAll()\n")
                 for (name in klibGlueObjects) append("    $name.init()\n")
                 append("    $objectName.init()\n")
                 append("    bootMain(args)\n")
@@ -1356,7 +1363,7 @@ object KodeeGlueGenerator {
         val exts = inputs.flatMap { parseExts(it) }
         gen.generate(exts, userModules, userOwnedKeys, options.excludeKeys)
         return Result(
-            glue = gen.render(options.objectName, options.klibGlueObjects, options.emitEntry),
+            glue = gen.render(options.objectName, options.klibGlueObjects, options.emitEntry, options.compilerGlueFirst),
             wrapperCount = gen.n,
             skipped = gen.skipped.toList(),
             regGenKeys = gen.regGenKeys.toList(),
