@@ -64,14 +64,16 @@ class IosBuildTask(
             if (platform.isIosSimulator) {
                 // Constrain built architectures to avoid universal simulator build
                 this +="${BuildSettingNames.ARCHS}=${platform.clangArch}"
-            }
-            val hasTeamId = !settings.developmentTeam.isNullOrBlank()
-            val isSigningDisabled = settings.codeSigningAllowed == "NO"
-            if (!platform.isIosSimulator && !hasTeamId && !isSigningDisabled) {
-                logger.warn("`DEVELOPMENT_TEAM` build setting is not detected in the Xcode project. " +
-                        "Adding `CODE_SIGNING_ALLOWED=NO` to disable signing. " +
-                        "You can still sign the app manually later.")
-                this += "CODE_SIGNING_ALLOWED=NO"
+            } else {
+                val hasTeamId = !settings.developmentTeam.isNullOrBlank()
+                val isSigningDisabled = settings.codeSigningAllowed == "NO"
+                addAll(deviceSigningUpdateArgs(hasDevelopmentTeam = hasTeamId, signingDisabled = isSigningDisabled))
+                if (!hasTeamId && !isSigningDisabled) {
+                    logger.warn("`DEVELOPMENT_TEAM` build setting is not detected in the Xcode project. " +
+                            "Adding `CODE_SIGNING_ALLOWED=NO` to disable signing. " +
+                            "You can still sign the app manually later.")
+                    this += "CODE_SIGNING_ALLOWED=NO"
+                }
             }
             this += "build"
         }

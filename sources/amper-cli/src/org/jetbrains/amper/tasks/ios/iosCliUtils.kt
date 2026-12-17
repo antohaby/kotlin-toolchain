@@ -40,6 +40,14 @@ context(_: XcodeEnvironment)
 suspend fun ProcessRunner.installAppOnPhysicalDevice(deviceId: XcodeDeviceId, appPath: Path) =
     DeviceCtl.installApp(deviceId = deviceId.value, appPath = appPath)
 
+/**
+ * Returns the hardware UDID of the physical device with the given [deviceId] (`devicectl` accepts both
+ * the hardware UDID and the CoreDevice identifier), or `null` if there is no such device.
+ */
+context(_: XcodeEnvironment)
+suspend fun ProcessRunner.physicalDeviceHardwareUdid(deviceId: String): String? =
+    DeviceCtl.hardwareUdid(deviceId)
+
 context(_: XcodeEnvironment)
 suspend fun ProcessRunner.launchAppOnDevice(
     deviceId: XcodeDeviceId,
@@ -339,6 +347,21 @@ private data class DevicectlProcessData(
     val processIdentifier: Long? = null,
 )
 
+@Serializable
+private data class DevicectlDeviceDetailsOutput(
+    val result: DevicectlDeviceDetails? = null,
+)
+
+@Serializable
+private data class DevicectlDeviceDetails(
+    val hardwareProperties: DevicectlHardwareProperties? = null,
+)
+
+@Serializable
+private data class DevicectlHardwareProperties(
+    val udid: String? = null,
+)
+
 private val DevicectlOutputFormat = Json { ignoreUnknownKeys = true }
 
 /**
@@ -364,6 +387,21 @@ internal fun parseDevicectlRunningProcessIds(json: String): List<Long> = try {
 } catch (e: SerializationException) {
     logger.warn("Failed to parse devicectl processes output", e)
     []
+}
+
+/**
+ * Parses the hardware UDID of the device from the JSON output of `xcrun devicectl device info details`.
+ *
+ * `xcodebuild` destinations identify physical devices by the hardware UDID, while `devicectl` and IDEs
+ * show the CoreDevice identifier — this is the bridge between the two. Returns `null` if the output
+ * cannot be parsed or has no hardware UDID.
+ */
+internal fun parseDevicectlDeviceUdid(json: String): String? = try {
+    DevicectlOutputFormat.decodeFromString<DevicectlDeviceDetailsOutput>(json)
+        .result?.hardwareProperties?.udid
+} catch (e: SerializationException) {
+    logger.warn("Failed to parse devicectl device details output", e)
+    null
 }
 
 private object SimCtl : Xcrun() {
@@ -501,6 +539,21 @@ private object DeviceCtl : Xcrun() {
                 *(if (startStopped) arrayOf("--start-stopped") else emptyArray()), bundleId,
             )
             return parseDevicectlLaunchPid(jsonOutput.readText())
+        } finally {
+            jsonOutput.deleteIfExists()
+        }
+    }
+
+    context(_: ProcessRunner, _: XcodeEnvironment)
+    suspend fun hardwareUdid(deviceId: String): String? {
+        val jsonOutput = createTempFile("devicectl-details-", ".json")
+        try {
+            xcrun(
+                "devicectl", "device", "info", "details", "--device", deviceId,
+                "--json-output", jsonOutput.pathString,
+                checkNonZeroExitCode = false,
+            )
+            return parseDevicectlDeviceUdid(jsonOutput.readText())
         } finally {
             jsonOutput.deleteIfExists()
         }

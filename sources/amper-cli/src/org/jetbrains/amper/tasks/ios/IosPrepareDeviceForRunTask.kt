@@ -94,12 +94,12 @@ class IosPrepareDeviceForRunTask(
         )
     }
 
-    private fun preparePhysicalDevice(destinations: List<XcodeDestination>): XcodeDestination {
+    context(_: XcodeEnvironment)
+    private suspend fun preparePhysicalDevice(destinations: List<XcodeDestination>): XcodeDestination {
         val matchingDestinations = destinations.filter { it.platform == XcodebuildPlatform.iOS }
 
         runSettings.deviceId?.let { userProvidedDeviceId ->
-            val userProvidedDeviceId = XcodeDeviceId(userProvidedDeviceId)
-            val destination = matchingDestinations.find { destination -> destination.id == userProvidedDeviceId }
+            val destination = findPhysicalDestination(userProvidedDeviceId, matchingDestinations)
             if (destination == null) {
                 userReadableError {
                     appendLine("No physical device with the ID `$userProvidedDeviceId` is found among " +
@@ -116,6 +116,20 @@ class IosPrepareDeviceForRunTask(
                     "known/supported destinations for this project.")
             appendAvailableDestinations(matchingDestinations)
         }
+    }
+
+    /**
+     * Finds the destination of a physical device by a user-provided device ID, which can be either the hardware
+     * UDID that `xcodebuild` destinations use, or the CoreDevice identifier that `devicectl` and IDEs show.
+     */
+    context(_: XcodeEnvironment)
+    private suspend fun findPhysicalDestination(
+        userProvidedDeviceId: String,
+        matchingDestinations: List<XcodeDestination>,
+    ): XcodeDestination? {
+        matchingDestinations.find { it.id == XcodeDeviceId(userProvidedDeviceId) }?.let { return it }
+        val hardwareUdid = processRunner.physicalDeviceHardwareUdid(userProvidedDeviceId) ?: return null
+        return matchingDestinations.find { it.id == XcodeDeviceId(hardwareUdid) }
     }
 
     private suspend fun checkAppIsSigned(appPath: Path): Boolean = processRunner.runProcess(

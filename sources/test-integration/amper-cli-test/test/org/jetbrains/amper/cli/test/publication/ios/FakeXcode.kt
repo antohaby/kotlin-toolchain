@@ -15,6 +15,7 @@ import kotlin.io.path.Path
 import kotlin.io.path.copyTo
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createSymbolicLinkPointingTo
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.listDirectoryEntries
@@ -94,7 +95,8 @@ internal object FakeXcode {
 
     private fun createShadowDeveloperDir(): Path {
         val realContents = realDeveloperDir.parent
-        val fakeContents = Dirs.tempDir / "fake-xcode" / UUID.randomUUID().toString() / "Fake.app" / "Contents"
+        val fakeRoot = Dirs.tempDir / "fake-xcode" / UUID.randomUUID().toString()
+        val fakeContents = fakeRoot / "Fake.app" / "Contents"
         val fakeDeveloperDir = fakeContents / "Developer"
         val fakeBin = fakeDeveloperDir / "usr" / "bin"
         mirror(realContents, fakeContents, except = "Developer")
@@ -103,6 +105,9 @@ internal object FakeXcode {
         mirror(realDeveloperDir / "usr" / "bin", fakeBin, except = "xcodebuild")
         val fakeXcodebuild = fakeXcodebuildScript.copyTo(fakeBin / "xcodebuild")
         fakeXcodebuild.setPosixFilePermissions(PosixFilePermissions.fromString("rwxr-xr-x"))
+        // Delete the shadow at the end of the test JVM: a leftover `Fake.app` bundle on disk makes
+        // LaunchServices assess it as a damaged application, showing a dialog to the user.
+        Runtime.getRuntime().addShutdownHook(Thread { fakeRoot.deleteRecursively() })
         return fakeDeveloperDir
     }
 

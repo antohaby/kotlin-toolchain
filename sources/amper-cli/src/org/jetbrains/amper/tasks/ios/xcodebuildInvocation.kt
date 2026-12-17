@@ -70,6 +70,21 @@ internal fun xcodebuildBuildRootArgs(dirs: XcodebuildDirs): List<String> = [
 ]
 
 /**
+ * The `xcodebuild` arguments that allow it to update the signing assets when building for a physical device
+ * with automatic signing: creating or renewing the signing certificate, creating the provisioning profile,
+ * and registering the connected devices with the development team.
+ *
+ * Returns an empty list when no development team is configured or signing is disabled — such device builds
+ * are not signed at all.
+ */
+internal fun deviceSigningUpdateArgs(hasDevelopmentTeam: Boolean, signingDisabled: Boolean): List<String> =
+    if (hasDevelopmentTeam && !signingDisabled) {
+        ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
+    } else {
+        []
+    }
+
+/**
  * Runs the given `xcodebuild` [command] with KTC's interactive log parsing,
  * and with the environment needed for the KTC build phase in the Xcode project.
  *
