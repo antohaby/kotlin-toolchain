@@ -89,6 +89,28 @@ class KodeeNativeRunPlanTest {
     }
 
     @Test
+    fun `fallback targets match the cache's target-less artifact ids`() {
+        // The companion-glue FALLBACK list is spelled by KodeeGlueCache.artifactId —
+        // TARGET-LESS ("ui-graphics"; the cache entry DIR is per-target, the id is
+        // not). The first default-set wiring compared klibArtifactId's
+        // target-QUALIFIED ids against them, matched NOTHING, and the in-compiler
+        // rail silently never engaged on default runs (only the explicit
+        // KODEE_GLUE_TARGETS override worked) — a kodee-fun cold start at walk
+        // step 1, whose glue then lacked later steps' externals, froze at step 11
+        // (.site-data/step11-freeze-trace.txt, 2026-12-17).
+        val fallbackIds = setOf("ui-graphics", "foundation-layout", "skiko")
+        val file = "ui-graphics-iossimulatorarm64-1.13.0.klib"
+        assertTrue(klibIsFallbackTarget(file, fallbackIds, "ios_simulator_arm64"))
+        // the target-qualified spelling also matches (defensive)
+        assertTrue(klibIsFallbackTarget(file, setOf("ui-graphics-iossimulatorarm64"), "ios_simulator_arm64"))
+        // a klib whose artifact is not a fallback does not match
+        assertFalse(klibIsFallbackTarget("annotation-iossimulatorarm64-1.9.1.klib", fallbackIds, "ios_simulator_arm64"))
+        // cinterop suffixes ride along in both spellings
+        assertTrue(klibIsFallbackTarget(
+            "skiko-iossimulatorarm64-0.156.1-cinterop-uikit.klib", setOf("skiko"), "ios_simulator_arm64"))
+    }
+
+    @Test
     fun `glue target entries match by file name, target-qualified artifact id, or bare artifact id`() {
         val file = "ui-graphics-iossimulatorarm64-1.13.0.klib"
         // the exact file name

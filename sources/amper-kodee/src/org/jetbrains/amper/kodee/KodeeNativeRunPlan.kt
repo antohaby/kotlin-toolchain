@@ -27,10 +27,12 @@ fun gradleTargetName(konanTargetName: String): String =
 fun klibArtifactTargetName(konanTargetName: String): String = gradleTargetName(konanTargetName).lowercase()
 
 /**
- * The version-less artifact id of a klib FILE name: the target segment is KEPT (the
- * fallback/companion glue keys are per-target), so `ui-graphics-iossimulatorarm64-1.13.0.klib`
- * -> `ui-graphics-iossimulatorarm64`, and `CoreFoundation-cinterop-CFNumber-…klib` keeps its
- * cinterop suffix.
+ * The version-less artifact id of a klib FILE name: the target segment is KEPT, so
+ * `ui-graphics-iossimulatorarm64-1.13.0.klib` -> `ui-graphics-iossimulatorarm64`, and
+ * `CoreFoundation-cinterop-CFNumber-…klib` keeps its cinterop suffix. NOTE: the
+ * companion-glue cache's own ids (KodeeGlueCache.artifactId) are TARGET-LESS — the
+ * cache ENTRY DIR is per-target, the id is not; match those through
+ * [klibIsFallbackTarget], never by plain set membership.
  */
 fun klibArtifactId(fileName: String): String =
     Regex("""^(.*)-\d+\.\d+\.\d+(-cinterop-.*)?\.klib$""").find(fileName)?.groupValues?.get(1) ?: fileName
@@ -48,6 +50,22 @@ fun klibMatchesGlueTarget(fileName: String, entry: String, konanTargetName: Stri
     if (id == entry) return true
     return id.removeSuffix("-${klibArtifactTargetName(konanTargetName)}") == entry
 }
+
+/**
+ * Is klib file [fileName] one of the session's COMPANION-GLUE FALLBACK klibs for
+ * [konanTargetName] — the DEFAULT in-compiler glue target set? The fallback ids are
+ * spelled by KodeeGlueCache.artifactId, which is TARGET-LESS ("ui-graphics" for
+ * ui-graphics-iossimulatorarm64-1.13.0.klib — the cache entry dir is per-target, the
+ * id is not), so the match must go through [klibMatchesGlueTarget]'s bare-id branch.
+ * The first wiring compared [klibArtifactId]'s target-QUALIFIED ids against them and
+ * matched NOTHING: the rail silently never engaged on default runs (only the explicit
+ * KODEE_GLUE_TARGETS override worked), and a kodee-fun cold start at walk step 1 —
+ * whose glue then lacked every external the later steps use — froze at step 11 with
+ * the unresolvable-external crash inside a compose frame
+ * (.site-data/step11-freeze-trace.txt, 2026-12-17).
+ */
+fun klibIsFallbackTarget(fileName: String, fallbackArtifactIds: Set<String>, konanTargetName: String): Boolean =
+    fallbackArtifactIds.any { id -> klibMatchesGlueTarget(fileName, id, konanTargetName) }
 
 /**
  * The kodee plugin args for the VM-binary LINK when the in-compiler glue engages: the

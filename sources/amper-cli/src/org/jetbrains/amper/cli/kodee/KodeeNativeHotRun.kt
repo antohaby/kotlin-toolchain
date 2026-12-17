@@ -25,6 +25,7 @@ import org.jetbrains.amper.kodee.KodeeNativeStaticModulePlan
 import org.jetbrains.amper.kodee.kodeeGlueLinkArgs
 import org.jetbrains.amper.kodee.klibArtifactId
 import org.jetbrains.amper.kodee.klibArtifactTargetName
+import org.jetbrains.amper.kodee.klibIsFallbackTarget
 import org.jetbrains.amper.kodee.klibMatchesGlueTarget
 import org.jetbrains.amper.processes.ProcessInput
 import org.jetbrains.amper.processes.output.ProcessOutputMode
@@ -857,7 +858,11 @@ internal object KodeeNativeHotRun {
             }
         if (System.getenv("KODEE_COMPILER_GLUE") == "0") return []
         val fallbackIds = companionGlue.fallbacks.map { pair -> pair.first }.toSet()
-        return plan.binaryKlibs.filter { klib -> klibArtifactId(klib.name) in fallbackIds }
+        // the fallback ids are TARGET-LESS (KodeeGlueCache.artifactId spelling) — match
+        // through the same matcher the override uses, never by target-qualified
+        // membership (that matched nothing and the rail never engaged; see
+        // klibIsFallbackTarget)
+        return plan.binaryKlibs.filter { klib -> klibIsFallbackTarget(klib.name, fallbackIds, plan.targetName) }
     }
 
     private suspend fun ensureBinary(
