@@ -293,8 +293,8 @@ internal object KodeeNativeHotRun {
     /** The app modules compile against kodee:kodee-api (the runtime reload API klib). */
     private suspend fun ensureKodeeApiPublished(cliContext: ProjectCliContext, kodeeNativeRepo: Path) {
         val apiSource = kodeeNativeRepo.resolve("src/kodee/runtime/HotReloadApi.kt")
-        val m2 = kotlin.io.path.Path(System.getProperty("user.home"))
-            .resolve(".m2/repository/kodee/kodee-api/1.0.0-SNAPSHOT")
+        val m2 = mavenLocalRoot()
+            .resolve("kodee/kodee-api/1.0.0-SNAPSHOT")
         val published = m2.toFile().walkTopDown().filter { it.isFile && it.extension == "klib" }
             .maxOfOrNull { it.lastModified() } ?: 0L
         if (published >= apiSource.toFile().lastModified()) return
@@ -305,7 +305,10 @@ internal object KodeeNativeHotRun {
                 "sh",
                 kodeeNativeRepo.resolve("tools/kodee-api/publish.sh").absolutePathString(),
             ),
-            configureEnvironment = { put("KONAN_HOME", System.getenv("KOTLIN_NATIVE_DIST") ?: "") },
+            configureEnvironment = {
+                put("KONAN_HOME", System.getenv("KOTLIN_NATIVE_DIST") ?: "")
+                put("KODEE_M2_REPO", mavenLocalRoot().absolutePathString())
+            },
             outputMode = ProcessOutputMode.Inherit,
         )
         if (result.exitCode.value != 0) userReadableError("Could not publish kodee:kodee-api — see the output above.")
@@ -798,8 +801,27 @@ internal object KodeeNativeHotRun {
             ?: System.getProperty("java.home")
 
     /** The kodee compiler plugin jar from mavenLocal — klib2kir's classpath needs it. */
-    private fun mavenPluginJar(): Path = Path(System.getProperty("user.home"))
-        .resolve(".m2/repository/kodee/compiler-plugin/1.0.0-SNAPSHOT/compiler-plugin-1.0.0-SNAPSHOT.jar")
+    private fun mavenPluginJar(): Path = mavenLocalRoot()
+        .resolve("kodee/compiler-plugin/1.0.0-SNAPSHOT/compiler-plugin-1.0.0-SNAPSHOT.jar")
+
+    /**
+     * The mavenLocal repository root this flow finds kodee artifacts in.
+     * Honors the kodee-repo isolation override first — the `maven.repo.local`
+     * system property (the same one LocalM2RepositoryFinder reads; consumer
+     * wrappers set it via KOTLIN_CLI_JAVA_OPTIONS so mavenLocal IS kodee-repo),
+     * then the `KODEE_M2_REPO` env var the shell-side publish scripts see —
+     * and falls back to the regular user-home m2.
+     */
+    private fun mavenLocalRoot(): Path {
+        val overridden = System.getProperty("maven.repo.local")
+            ?: System.getenv("KODEE_M2_REPO")
+            ?.takeIf { it.isNotBlank() }
+        return if (overridden != null) {
+            kotlin.io.path.Path(overridden)
+        } else {
+            kotlin.io.path.Path(System.getProperty("user.home")).resolve(".m2/repository")
+        }
+    }
 
     /**
      * The ktor CIO klib tree the VM console (src-console) links against, fetched on first
